@@ -103,6 +103,41 @@ def main():
           or "Signed xclbin archive verification [FAILED]" in outputText):
         raise Exception("Signature verification failed for " + digest)
 
+  with tempfile.TemporaryDirectory(prefix="signature-regression-", dir=".") as testDir:
+    wrongCertificate = os.path.join(testDir, "wrong.cer")
+    wrongKey = os.path.join(testDir, "wrong.key")
+    execCmd("11) Create a different signing certificate", [
+      "openssl", "req", "-x509", "-newkey", "rsa:1024",
+      "-keyout", wrongKey, "-out", wrongCertificate, "-nodes",
+      "-subj", "/CN=Different signer",
+    ])
+
+    tamperedImage = os.path.join(testDir, "tampered.xclbin")
+    with open("signed_empty.xclbin", "rb") as stream:
+      image = bytearray(stream.read())
+    # Change a byte in axlf::m_uniqueId, leaving lengths and the PKCS7 data intact.
+    uniqueIdOffset = 8 + 4 + 28 + 256
+    image[uniqueIdOffset] ^= 1
+    with open(tamperedImage, "wb") as stream:
+      stream.write(image)
+
+    for step, imagePath, certificate, expectedError in (
+        ("12) Reject the wrong certificate", "signed_empty.xclbin",
+         wrongCertificate, "ERROR: Signature verification failed"),
+        ("13) Reject a tampered image", tamperedImage,
+         "certificate.cer", "ERROR: Signature verification failed"),
+        ("14) Reject an unsigned image", "unsigned_empty.xclbin",
+         "certificate.cer", "ERROR: Xclbin image is not signed")):
+      result = subprocess.run([
+        xclbinutil, "--input", imagePath, "--certificate", certificate,
+        "--validate-signature",
+      ], capture_output=True, text=True)
+      print(step)
+      print(result.stdout)
+      print(result.stderr)
+      if result.returncode == 0 or expectedError not in result.stderr:
+        raise Exception(f"{step}: unexpected result (exit {result.returncode})")
+
   # If the code gets this far, all is good.
   return False
 

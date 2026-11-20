@@ -536,14 +536,15 @@ void verifyXclBinImage(const std::string& _fileOnDisk,
   STACK_OF(X509) * ca_stack = sk_X509_new_null();
   sk_X509_push(ca_stack, x509);
 
-  if (!PKCS7_verify(p7, ca_stack, store, bmImage, NULL, PKCS7_DETACHED |  PKCS7_BINARY | PKCS7_NOINTERN)) {
-    long err = ERR_peek_last_error();
-    const char *buffer = ERR_reason_error_string(err);
-    std::cout << "ERROR: " << buffer << std::endl;
-    std::cout << "Signed xclbin archive verification [FAILED]" << std::endl;
-  } else {
-    std::cout << "Signed xclbin archive verification [SUCCESSFUL]" << std::endl;
+  if (PKCS7_verify(p7, ca_stack, store, bmImage, nullptr,
+                   PKCS7_DETACHED | PKCS7_BINARY | PKCS7_NOINTERN) != 1) {
+    std::string message = "ERROR: Signature verification failed for '" + _fileOnDisk + "'";
+    const char* reason = ERR_reason_error_string(ERR_peek_last_error());
+    if (reason && *reason)
+      message += std::string(" (") + reason + ")";
+    throw std::runtime_error(message);
   }
+  std::cout << "Signed xclbin archive verification [SUCCESSFUL]" << std::endl;
   std::cout << "----------------------------------------------------------------------\n";
 }
 #endif
