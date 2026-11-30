@@ -751,7 +751,7 @@ class module_run_aie_gen2_plus : public module_run
 
     dtrace_util() : dtrace_handle(nullptr, destroy_dtrace_handle) {}
 
-    dtrace_util(const std::string& ctrl_file_path, const ELFIO::elfio& elf,
+    dtrace_util(const std::string& ctrl_file_path, const aiebu::elf& elf,
                 const std::string& kernel_instance, uint32_t log_level, uint32_t output_fmt)
       : dtrace_handle(create_dtrace_handle_elf(ctrl_file_path, elf, kernel_instance, log_level, output_fmt),
                       destroy_dtrace_handle) {}
@@ -791,7 +791,7 @@ class module_run_aie_gen2_plus : public module_run
     // output format 0: python, 1: json
     uint32_t output_fmt = xrt_core::config::get_dtrace_output_json_format() ? 1U : 0U;
 
-    m_dtrace = dtrace_util(path, m_elf_impl->get_elfio(),
+    m_dtrace = dtrace_util(path, m_elf_impl->get_aiebu_elf(),
         m_elf_impl->is_group_elf() ? m_kernel_name : std::string{}, log_level, output_fmt);
     if (!m_dtrace.dtrace_handle.get()) {
       xrt_core::message::send(xrt_core::message::severity_level::debug, "xrt_module",
