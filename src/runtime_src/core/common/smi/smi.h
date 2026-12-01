@@ -229,6 +229,7 @@ public:
     npu3_f0, // deprecated
     npu3_f1, // npu3 classic (17f1:10)
     npu3_B01, // npu3 classic SWV (1B0A:00)
+    npu3_B04, // npu3 classic (17f1:16)
     npu3a_pf, // npu3a PF (17f2:10)
     npu3a_vf, // npu3a VF (17f3:10)
     npu3_B02_pf, // npu3a PF SWV (1B0B:00)

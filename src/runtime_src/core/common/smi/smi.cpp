@@ -182,6 +182,9 @@ smi_hardware_config()
     {{0x17f1, 0x10}, hardware_type::npu3_f1},
     {{0x1B0A, 0x00}, hardware_type::npu3_B01},
 
+    // npu3 classic (17f1:16)
+    {{0x17f1, 0x16}, hardware_type::npu3_B04},
+
     // npu3a VF (17f3:10 / 1B0C:00)
     {{0x17f3, 0x10}, hardware_type::npu3a_vf},
     {{0x1B0C, 0x00}, hardware_type::npu3_B03_vf},
@@ -290,6 +293,7 @@ get_family(hardware_type hw)
   case hardware_type::npu3_f0:
   case hardware_type::npu3_f1:
   case hardware_type::npu3_B01:
+  case hardware_type::npu3_B04:
   case hardware_type::npu3a_pf:
   case hardware_type::npu3a_vf:
   case hardware_type::npu3_B02_pf:
