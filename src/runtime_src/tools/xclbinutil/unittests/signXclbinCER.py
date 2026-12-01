@@ -131,7 +131,7 @@ def main():
       result = subprocess.run([
         xclbinutil, "--input", imagePath, "--certificate", certificate,
         "--validate-signature",
-      ], capture_output=True, text=True)
+      ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
       print(step)
       print(result.stdout)
       print(result.stderr)
