@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
 
 // ------ I N C L U D E   F I L E S -------------------------------------------
 // Local - Include Files
@@ -30,7 +30,7 @@ static constexpr uint32_t total_ops_strix = 196608; //192K OPs
 constexpr uint64_t total_ops_npu3 = 6291456000; // 6,291,456,000 OPs
 
 constexpr size_t npu3_runlist_size = 800; // number of runs queued in the runlist
-constexpr auto npu3_clock_sample_delay = std::chrono::milliseconds(10);
+constexpr auto npu3_clock_sample_delay = std::chrono::milliseconds(1);
 
 /**
  * Get GEMM clock frequency in MHz for TOPS calculation from clock topology.
@@ -160,8 +160,15 @@ run_npu3(const std::shared_ptr<xrt_core::device>& dev, const xrt_core::archive* 
       runlist.add(xrt::run{kernel});
 
     runlist.execute();
-    std::this_thread::sleep_for(npu3_clock_sample_delay);
-    uint64_t clock_mhz = get_clock(dev);
+    uint64_t clock_mhz = 0;
+    do {
+      std::this_thread::sleep_for(npu3_clock_sample_delay);
+      clock_mhz = std::max(clock_mhz, get_clock(dev));
+    } while (runlist.state() < ERT_CMD_STATE_COMPLETED);
+
+    if (clock_mhz == 0)
+      throw std::runtime_error("Unable to determine NPU clock frequency");
+
     double period_ns = clock_period_ns(clock_mhz);
 
     runlist.wait();
