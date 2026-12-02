@@ -169,6 +169,12 @@ else
     install_recipes
 fi
 
+# Fetch gmp from the Yocto mirror before gmplib.org (gmplib.org serves corrupt files)
+PREMIRROR_LINE='PREMIRRORS:prepend = "https?://gmplib.org/.* https://downloads.yoctoproject.org/mirror/sources/ \n"'
+if ! grep -qF "$PREMIRROR_LINE" "$yocto_path/build/conf/local.conf"; then
+    echo "$PREMIRROR_LINE" >> "$yocto_path/build/conf/local.conf"
+fi
+
 if MACHINE=$MACHINE bitbake xrt; then
     echo "bitbake xrt succeeded."
 
