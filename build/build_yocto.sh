@@ -153,9 +153,9 @@ elif [[ $(repo --version 2>&1 | grep -oP 'repo launcher version \K[0-9.]+') < 2.
     install_repo
 fi
 
-if [ -f "$yocto_path/edf-init-build-env" ]; then
+if [ -f "$yocto_path/internal-edf-init-build-env" ]; then
     cd $yocto_path
-    source edf-init-build-env
+    source internal-edf-init-build-env
 else
     git submodule update --init --recursive --force
     mkdir -p $yocto_path
@@ -165,14 +165,8 @@ else
     yes ""| repo init -u $REPO_URL -b $BRANCH -m $MANIFEST_PATH/$MANIFEST_FILE
 
     repo sync
-    source edf-init-build-env
+    source internal-edf-init-build-env
     install_recipes
-fi
-
-# Fetch gmp from the Yocto mirror before gmplib.org (gmplib.org serves corrupt files)
-PREMIRROR_LINE='PREMIRRORS:prepend = "https?://gmplib.org/.* https://downloads.yoctoproject.org/mirror/sources/ \n"'
-if ! grep -qF "$PREMIRROR_LINE" "$yocto_path/build/conf/local.conf"; then
-    echo "$PREMIRROR_LINE" >> "$yocto_path/build/conf/local.conf"
 fi
 
 if MACHINE=$MACHINE bitbake xrt; then
