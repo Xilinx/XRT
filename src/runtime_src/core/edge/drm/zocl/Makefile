@@ -52,8 +52,8 @@ endif
 # Keep sanitizers on the in-tree kernel; disable them for this OOT module.
 UBSAN_SANITIZE := n
 
-# Version adjusted to 2.23 for master
-XRT_DRIVER_VERSION ?= 2.23.0
+# Version adjusted to 2.29 for master
+XRT_DRIVER_VERSION ?= 2.29.0
 
 # Add patch number in version if 'XRT_VERSION_PATCH' env variable is defined
 ifneq ($(XRT_VERSION_PATCH),)
