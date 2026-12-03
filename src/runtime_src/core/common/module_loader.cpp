@@ -10,6 +10,7 @@
 
 #include "detail/xilinx_xrt.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -291,6 +292,8 @@ driver_plugin_paths()
     p++;
   }
 
+  // Sort so plugin load order is deterministic
+  std::sort(ret.begin(), ret.end());
   return ret;
 }
 

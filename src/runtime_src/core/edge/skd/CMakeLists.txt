@@ -32,6 +32,7 @@ target_link_libraries(skd
   PRIVATE
   xrt_core
   xrt_coreutil
+  xrt_driver_zocl
   dl
   ${LIBFFI_LDFLAGS}
   )

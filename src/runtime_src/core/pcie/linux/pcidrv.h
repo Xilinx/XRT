@@ -36,7 +36,7 @@ public:
   sysfs_dev_node_dir() const = 0;
 
   // Scan system, find all supported devices and add them to the list
-  void
+  virtual void
   scan_devices(std::vector<std::shared_ptr<dev>>& ready_list,
                std::vector<std::shared_ptr<dev>>& nonready_list) const;
 private:

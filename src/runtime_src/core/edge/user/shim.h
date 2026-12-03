@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2016-2022 Xilinx, Inc. All rights reserved.
-// Copyright (C) 2022-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights reserved.
 #ifndef _ZYNQ_SHIM_H_
 #define _ZYNQ_SHIM_H_
 
@@ -385,6 +385,10 @@ public:
 
 public:
   inline bool get_hw_context_enable() { return hw_context_enable; }
+
+  // Called by dev_zocl::create_device to align mCoreDevice
+  // with the outer PCIe device in plugin flow.
+  void set_core_device(std::shared_ptr<xrt_core::device> dev) { mCoreDevice = std::move(dev); }
 
 private:
   std::shared_ptr<xrt_core::device> mCoreDevice;

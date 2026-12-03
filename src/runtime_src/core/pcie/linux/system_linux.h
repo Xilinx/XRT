@@ -39,10 +39,7 @@ public:
   program_plp(const device* dev, const std::vector<char> &buffer, bool force) const;
 
   monitor_access_type
-  get_monitor_access_type() const
-  {
-    return monitor_access_type::ioctl;
-  }
+  get_monitor_access_type() const;
 
 public:
   virtual

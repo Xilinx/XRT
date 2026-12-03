@@ -1,6 +1,6 @@
 /**
  * Copyright (C) 2020 Xilinx, Inc
- * Copyright (C) 2025 Advanced Micro Devices, Inc. - All rights reserved
+ * Copyright (C) 2025-2026 Advanced Micro Devices, Inc. - All rights reserved
  *
  * Licensed under the Apache License, Version 2.0 (the "License"). You may
  * not use this file except in compliance with the License. A copy of the
@@ -18,7 +18,6 @@
 #include "aie_profile.h"
 #include "core/common/module_loader.h"
 #include "core/common/dlfcn.h"
-#include <iostream>
 
 namespace xdp::aie {
 namespace profile {

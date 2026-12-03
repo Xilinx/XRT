@@ -1,6 +1,6 @@
 /**
  * Copyright (C) 2020 Xilinx, Inc
- * Copyright (C) 2022-2025 Advanced Micro Devices, Inc. - All rights reserved
+ * Copyright (C) 2022-2026 Advanced Micro Devices, Inc. - All rights reserved
  *
  * Licensed under the Apache License, Version 2.0 (the "License"). You may
  * not use this file except in compliance with the License. A copy of the
@@ -55,7 +55,6 @@ namespace ctr {
   {
     if (profile::update_device_cb != nullptr)
       profile::update_device_cb(handle, hw_context_flow);
-    
   }
 
   void end_poll(void* handle)
