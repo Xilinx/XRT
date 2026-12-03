@@ -8,12 +8,6 @@
 // directly exposed to end users.
 #include "core/common/aiebu/src/cpp/include/aiebu/elf.h"
 
-// TRANSITIONAL: included here while xdp elf_helper.cpp and xrt_module.cpp
-// still call get_elfio().  Once xdp submodule is updated to call save()
-// and dtrace.h is updated to accept const aiebu::elf&, remove this include
-// and get_elfio() below.
-#include <elfio/elfio.hpp>
-
 #include "core/common/config.h"
 #include "core/common/xclbin_parser.h"
 #include "core/include/xrt/experimental/xrt_elf.h"
@@ -100,15 +94,6 @@ public:
   save(std::ostream& stream) const
   {
     m_elf.save(stream);
-  }
-
-  // TRANSITIONAL (Step 1.3 remainder): xrt_module.cpp passes this to
-  // create_dtrace_handle_elf() which takes const ELFIO::elfio&.  Remove
-  // once dtrace.h is updated to accept const aiebu::elf& instead.
-  const ELFIO::elfio&
-  get_elfio() const
-  {
-    return m_elf.get_elfio();
   }
 
   // Get the filename this ELF was loaded from (empty if loaded from buffer/stream)

@@ -5422,7 +5422,7 @@ aie_error_message_v1(const ert_packet* epkt, const std::string& msg,
 
       // Decode the opcode at (uc_idx, page_idx, offset) directly from the ELF binary
       if (elf_impl_ptr) {
-        aiebu::AIEDebug dbg(elf_impl_ptr->get_elfio());
+        aiebu::AIEDebug dbg(elf_impl_ptr->get_aiebu_elf());
         auto info = dbg.get_opcode_information(
           kernel_instance,
           ctx_health->aie4.uc_info[i].uc_idx,
