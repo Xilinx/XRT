@@ -569,7 +569,7 @@ int zocl_command_ioctl(struct drm_zocl_dev *zdev, void *data,
 	}
 	xcmd->cb.free = kds_free_command;
 	xcmd->cb.notify_host = notify_execbuf;
-	xcmd->execbuf = (u32 *)kecmd;
+	xcmd->execbuf = (u32 *)ecmd;
 	xcmd->gem_obj = gem_obj;
 	xcmd->exec_bo_handle = args->exec_bo_handle;
 	/* Default hw context. For backward compatibility */
@@ -623,7 +623,8 @@ int zocl_command_ioctl(struct drm_zocl_dev *zdev, void *data,
 		goto out1;
 	}
 
-	/* Reset execbuf to user-mapped memory so the async notify writes state to the exec BO */
+	/* Copy translator-modified type back to user BO before submitting */
+	ecmd->type = kecmd->type;
 	xcmd->execbuf = (u32 *)ecmd;
 	kfree(kecmd);
 
