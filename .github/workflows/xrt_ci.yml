@@ -62,8 +62,6 @@ jobs:
             packageType: rpm
           - os: rhel10.2
             packageType: rpm
-          - os: hip
-            packageType: deb
           - os: ubuntu2404
             packageType: deb
           - os: ubuntu2604
