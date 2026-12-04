@@ -419,12 +419,14 @@ zocl_update_apertures(struct drm_zocl_dev *zdev, struct drm_zocl_slot *slot)
 				 */
 				apt_size = _8KB;
 
+			/* WORKAROUND CR-1290652: some xclbins list debug IPs
+			 * in System RAM. Warn and map them anyway, as before
+			 * CR-1275329. Remove when the xclbin is fixed.
+			 */
 			if (!zocl_apt_range_is_mmio(dbg_ip->m_base_address,
-						    apt_size)) {
-				DRM_WARN("Debug IP at 0x%llx is not a register window, no aperture\n",
+						    apt_size))
+				DRM_WARN("Debug IP at 0x%llx is in System RAM, mapping it anyway (SECURITY RISK)\n",
 					 dbg_ip->m_base_address);
-				continue;
-			}
 
 			apt_idx = get_next_free_apt_index(zdev);
 			if (apt_idx < 0) {
