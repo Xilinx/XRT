@@ -18,9 +18,6 @@ else()
   set(AIEBU_UPSTREAM ${XRT_UPSTREAM})
   set(AIEBU_INSTALL_STATIC_LIBRARY ${XRT_INSTALL_STATIC_LIBRARY})
 
-  # AIEBU should use XRT's version of ELFIO
-  set(AIEBU_ELFIO_SRC_DIR ${XRT_SOURCE_DIR}/runtime_src/core/common/elf)
-
   xrt_add_subdirectory(aiebu)
 endif()
 
