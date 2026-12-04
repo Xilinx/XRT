@@ -1345,6 +1345,59 @@ Implement `patch_context` backed by the ELF-lifetime internal patch table.
 Add unit tests covering all 9 patch schemas × AIE2PS and AIE4 platform
 families.  AIEBU builds and tests pass.
 
+**Status:** implemented at aiebu `7aef0b7e` (`patch_context: add AIEBU-side
+patching (Step 2.1a)`).  Verified against this spec and rebuilt/retested on
+Windows — builds clean, all 7 relevant ctests pass (`patch_context` +
+6 `elf_reader_*`).  No regressions found relative to today's shipped
+`elf_patcher.cpp`/`symbol_patcher`.  The four items below are follow-up
+hardening/documentation work, not blockers for Step 2.1b:
+
+- **Cache/restore scope wider than the sync range.** `snapshot_words()`/
+  `restore_words()` cache and restore the full `patch_bytes(schema)` window
+  for every site — e.g. all 10 words of a `pl_ddr_64` site when only words
+  [8],[9] are ever written or synced, and the full word even for a zero-mask
+  `scalar_32bit` site that writes nothing.  Confirmed this is a **faithful
+  port** of today's `elf_patcher.cpp:251-264` (the cache/restore block there
+  also runs unconditionally, before the `mask` check) — not a regression
+  introduced by this step.  Narrowing the cached/restored range to exactly
+  what's written would be a strict safety improvement (a restore can never
+  revert bytes it never touched), but if adopted it must be called out as an
+  **intentional divergence** from today's behavior in the Step 2.1b
+  dual-write validation plan below — the "byte-identical" assertion would
+  need a documented carve-out (verified via a targeted test showing the new
+  behavior is strictly safer, not via diffing against old) for the
+  contrived case where something else writes into the wider-but-unwritten
+  portion between two patches of the same relocation.
+- **ELF-backed schema coverage gap.** Confirmed empirically (instrumented
+  `test_patch_context()` and ran it against all 5 patch-bearing ELF
+  fixtures): only `shim_dma_base_addr` and `shim_dma_aie4_base_addr` appear
+  in any of them.  The oracle-based unit tests in `patch_context_test.cpp`
+  cover all 9 schemas, but synthetically — nothing proves `elf_reader.cpp`'s
+  `.rela.dyn`-addend-to-schema decoding produces the other 7 schema values
+  correctly from a real compiled ELF.  Needs either additional fixtures
+  covering more schemas, or a documented note on which schema/platform
+  pairings are architecturally unreachable and why.
+- **Design-doc/implementation mismatch on `patch()`'s alignment exception
+  type.** This doc's `patch()` comment above says a misaligned
+  `scalar_32bit` site throws `std::out_of_range`; the implementation throws
+  `std::runtime_error` (`check_alignment()` in `patch_context.cpp`) — matching
+  today's legacy split (bounds failures throw `xrt_core::error` directly at
+  `elf_patcher.cpp:243`; alignment failures throw a bare `std::runtime_error`
+  at `elf_patcher.cpp:113-114`).  The implementation's choice is correct and
+  consistent with legacy behavior; this doc's wording needs to be corrected
+  to match before Step 2.1b's XRT wrapper is written against it, since XRT's
+  catch clauses need to know both exception types are in play, not just
+  `std::out_of_range`.
+- **`patch_raw()` exception paths are untested directly.** `patch_raw()`
+  already implements the right three-way contract (`nullopt` for a lookup
+  miss, `std::out_of_range` for insufficient buffer, `std::runtime_error` for
+  an unsupported schema or failed alignment) — confirmed by reading
+  `patch_context.cpp`.  But every exception-type assertion in
+  `patch_context_test.cpp` targets `patch_context::patch()`; there are no
+  direct calls to `patch_raw()` in that file at all.  Add tests exercising
+  all three `patch_raw()` outcomes directly, mirroring the existing `patch()`
+  tests.
+
 **Step 2.1b — Dual-write validation in XRT** (mandatory before 2.1c).
 XRT calls both the old `symbol_patcher` path and the new `patch_context` path,
 asserting byte-identical output at each patch location.  Gate behind a
