@@ -215,6 +215,11 @@ smi_hardware_config()
     {{0x17f2, 0x15}, hardware_type::npu11_pf},
     {{0x17f3, 0x15}, hardware_type::npu11_vf},
 
+    // npu12
+    {{0x17f1, 0x16}, hardware_type::npu12},
+    {{0x17f2, 0x16}, hardware_type::npu12_pf},
+    {{0x17f3, 0x16}, hardware_type::npu12_vf},
+
     {{0xb052, 0x01}, hardware_type::aie2ps},
   };
   // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
@@ -309,6 +314,9 @@ get_family(hardware_type hw)
   case hardware_type::npu11:
   case hardware_type::npu11_pf:
   case hardware_type::npu11_vf:
+  case hardware_type::npu12:
+  case hardware_type::npu12_pf:
+  case hardware_type::npu12_vf:
     return hardware_family::npu3;
   case hardware_type::aie2ps:
     return hardware_family::aie2ps;
@@ -348,6 +356,7 @@ get_npu3_variant(hardware_type hw)
   case hardware_type::npu9_vf:
   case hardware_type::npu10_vf:
   case hardware_type::npu11_vf:
+  case hardware_type::npu12_vf:
     return npu3_variant::vf;
   case hardware_type::npu3a_pf:
   case hardware_type::npu3_B02_pf:
@@ -356,6 +365,7 @@ get_npu3_variant(hardware_type hw)
   case hardware_type::npu9_pf:
   case hardware_type::npu10_pf:
   case hardware_type::npu11_pf:
+  case hardware_type::npu12_pf:
     return npu3_variant::pf;
   default:
     return npu3_variant::classic;
