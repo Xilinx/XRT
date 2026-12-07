@@ -286,6 +286,13 @@ get_aie_halt_settings_control_code()
 }
 
 inline bool
+get_aie_halt_settings_halt_on_every_run()
+{
+  static bool value = detail::get_bool_value("AIE_halt_settings.halt_on_every_run", false);
+  return value;
+}
+
+inline bool
 get_profile_api()
 {
   static bool value = detail::get_bool_value("Debug.profile_api", false);
@@ -1000,6 +1007,38 @@ get_aie_dtrace_settings_tile_based_interface_tile_metrics()
 {
   static std::string value =
       detail::get_string_value("AIE_dtrace_settings.tile_based_interface_tile_metrics", "");
+  return value;
+}
+
+inline std::string
+get_aie_dtrace_settings_tile_based_aie_metrics()
+{
+  static std::string value =
+      detail::get_string_value("AIE_dtrace_settings.tile_based_aie_metrics", "");
+  return value;
+}
+
+inline std::string
+get_aie_dtrace_settings_tile_based_memory_tile_metrics()
+{
+  static std::string value =
+      detail::get_string_value("AIE_dtrace_settings.tile_based_memory_tile_metrics", "");
+  return value;
+}
+
+inline std::string
+get_aie_dtrace_settings_memory_tile_input_ports()
+{
+  static std::string value =
+      detail::get_string_value("AIE_dtrace_settings.memory_tile_input_ports", "");
+  return value;
+}
+
+inline std::string
+get_aie_dtrace_settings_memory_tile_conflict_points()
+{
+  static std::string value =
+      detail::get_string_value("AIE_dtrace_settings.memory_tile_conflict_points", "");
   return value;
 }
 

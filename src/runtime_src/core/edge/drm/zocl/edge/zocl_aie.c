@@ -15,10 +15,11 @@
 
 #include "zocl_drv.h"
 #include "zocl_aie.h"
+#include "zocl_xclbin.h"
 #include "xrt_xclbin.h"
 #include "xclbin.h"
 
-#ifndef __NONE_PETALINUX__
+#ifndef ZOCL_AIE_STUBS
 #include <linux/xlnx-ai-engine.h>
 #endif
 
@@ -382,21 +383,33 @@ zocl_aie_slot_reset(struct drm_zocl_slot* slot)
 }
 
 void
-zocl_destroy_aie(struct drm_zocl_slot* slot)
+zocl_destroy_aie(struct drm_zocl_slot *slot)
 {
-	if (!slot->aie_information)
-		return;
+	/* Non-empty dtbo path means libdfx applied this slot's overlay. */
+	bool libdfx;
 
 	mutex_lock(&slot->aie_lock);
-	vfree(slot->aie_information);
-	slot->aie_information = NULL;
+
+	if (slot->aie_information) {
+		vfree(slot->aie_information);
+		slot->aie_information = NULL;
+	}
 
 	if (!slot->aie) {
 		mutex_unlock(&slot->aie_lock);
 		return;
 	}
 
-	if (slot->aie->aie_dev)
+	/*
+	 * libdfx removes the configfs overlay after this ioctl returns, and
+	 * that rmdir runs aie_part_remove(). Skip the release in that case.
+	 * An empty path is not libdfx: the load ioctl passes a pointer even
+	 * when userspace did not apply an overlay, and zocl must release the
+	 * partition it requested.
+	 */
+	libdfx = slot->slot_xclbin && slot->slot_xclbin->zx_dtbo_path &&
+		 slot->slot_xclbin->zx_dtbo_path[0];
+	if (slot->aie->aie_dev && !libdfx)
 		aie_partition_release(slot->aie->aie_dev);
 
 	if (slot->aie->wq)
@@ -425,7 +438,7 @@ zocl_cleanup_aie(struct drm_zocl_slot *slot)
 		 */
 		if( !slot->aie->aie_reset) {
 			ret = zocl_aie_slot_reset(slot);
-			if (ret)
+			if (ret && ret != -ENODEV)
 				return ret;
 		}
 
@@ -441,36 +454,71 @@ zocl_read_aieresbin(struct drm_zocl_slot *slot, struct axlf* axlf, char __user *
 	struct axlf_section_header *header = NULL;
 	header = xrt_xclbin_get_section_hdr_next(axlf, AIE_RESOURCES_BIN, header);
 	int ret = 0;
+	u64 xclbin_size = axlf->m_header.m_length;
         #define num_bytes_to_copy 4
 	while (header) {
 		int err = 0;
 		long start_col = 0, num_col = 0;
                 char scol[num_bytes_to_copy], ncol[num_bytes_to_copy];
                 struct aie_resources_bin aie_p;
+		u64 sec_off = header->m_sectionOffset;
+		u64 remaining;
 
-                err = copy_from_user(&aie_p, xclbin + header->m_sectionOffset, sizeof(struct aie_resources_bin));
+		/* Validate section header offset before first copy_from_user */
+		if (sec_off > xclbin_size ||
+		    xclbin_size - sec_off < sizeof(struct aie_resources_bin)) {
+			DRM_ERROR("zocl: aieresbin section offset out of xclbin bounds\n");
+			return -EINVAL;
+		}
+
+                err = copy_from_user(&aie_p, xclbin + sec_off, sizeof(struct aie_resources_bin));
                 if (err)
                         return -EFAULT;
+
+		remaining = xclbin_size - sec_off;
+
+		/* Validate image offset + size stay within xclbin (uint32 sum fits in u64) */
+		if ((u64)aie_p.m_image_offset + aie_p.m_image_size > remaining) {
+			DRM_ERROR("zocl: aieresbin image offset/size out of xclbin bounds\n");
+			return -EINVAL;
+		}
+
+		/* Validate start_column string offset */
+		if ((u64)aie_p.m_start_column + num_bytes_to_copy > remaining) {
+			DRM_ERROR("zocl: aieresbin start_column offset out of xclbin bounds\n");
+			return -EINVAL;
+		}
+
+		/* Validate num_columns string offset */
+		if ((u64)aie_p.m_num_columns + num_bytes_to_copy > remaining) {
+			DRM_ERROR("zocl: aieresbin num_columns offset out of xclbin bounds\n");
+			return -EINVAL;
+		}
+
+		if (aie_p.m_image_size == 0) {
+			DRM_ERROR("zocl: aieresbin image size is zero\n");
+			return -EINVAL;
+		}
 
 		void *data_portion = vmalloc(aie_p.m_image_size);
 		if (!data_portion)
 			return -ENOMEM;
 
-		err = copy_from_user(data_portion, (char *)xclbin + header->m_sectionOffset + aie_p.m_image_offset, aie_p.m_image_size);
+		err = copy_from_user(data_portion, (char *)xclbin + sec_off + aie_p.m_image_offset, aie_p.m_image_size);
 		if (err) {
 			vfree(data_portion);
 			return err;
 		}
-		
+
                 //copy one byte which represents start_column
-                err = copy_from_user(scol, (char *)xclbin + header->m_sectionOffset + aie_p.m_start_column, num_bytes_to_copy);
+                err = copy_from_user(scol, (char *)xclbin + sec_off + aie_p.m_start_column, num_bytes_to_copy);
 		if (err) {
 			vfree(data_portion);
 			return err;
 		}
 
                 //copy one byte which represents num_columns
-                err = copy_from_user(ncol, (char *)xclbin + header->m_sectionOffset + aie_p.m_num_columns, num_bytes_to_copy);
+                err = copy_from_user(ncol, (char *)xclbin + sec_off + aie_p.m_num_columns, num_bytes_to_copy);
 		if (err) {
 			vfree(data_portion);
 			return err;
@@ -479,9 +527,9 @@ zocl_read_aieresbin(struct drm_zocl_slot *slot, struct axlf* axlf, char __user *
 		if (kstrtol(scol, 10, &start_col) || kstrtol(ncol, 10, &num_col))
                 {
 			vfree(data_portion);
-			return -EINVAL; 
+			return -EINVAL;
                 }
-		//Call the AIE Driver API 
+		//Call the AIE Driver API
 	        if (slot->aie->partition_id == FULL_ARRAY_PARTITION_ID)
 		    ret = aie_part_rscmgr_set_static_range(slot->aie->aie_dev, start_col, num_col, data_portion);
 		else
@@ -504,11 +552,23 @@ zocl_create_aie(struct drm_zocl_slot *slot, struct axlf *axlf, char __user *xclb
 	uint64_t offset;
 	uint64_t size;
 	struct aie_partition_req req;
+	struct device *aie_dev;
 	int rval = 0;
+
+#ifdef ZOCL_DISABLE_AIE
+	/*
+	 * The AIE array is owned by firmware on this platform. Do not request
+	 * an AIE partition: slot->aie stays NULL, the AIE ioctls return
+	 * -ENODEV, and PL-only xclbins still load.
+	 */
+	DRM_INFO("AIE support disabled in zocl, skip AIE partition request.\n");
+	return 0;
+#endif
 
 	rval = xrt_xclbin_section_info(axlf, AIE_METADATA, &offset, &size);
 	if (rval)
 		return rval;
+
 	mutex_lock(&slot->aie_lock);
 
 	/* AIE is reset and no PDI is loaded after reset */
@@ -563,16 +623,16 @@ zocl_create_aie(struct drm_zocl_slot *slot, struct axlf *axlf, char __user *xclb
 		goto done;
 	}
 
-	slot->aie->aie_dev = aie_partition_request(&req);
-
-
-	if (IS_ERR(slot->aie->aie_dev)) {
-		rval = PTR_ERR(slot->aie->aie_dev);
+	aie_dev = aie_partition_request(&req);
+	if (IS_ERR(aie_dev)) {
+		rval = PTR_ERR(aie_dev);
+		slot->aie->aie_dev = NULL;
 		DRM_ERROR("Request AIE partition %d, %d\n",
 		    req.partition_id, rval);
 		goto done;
 	}
 
+	slot->aie->aie_dev = aie_dev;
 	slot->aie->partition_id = req.partition_id;
 	slot->aie->uid = req.uid;
 

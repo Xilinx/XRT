@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (C) 2024-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2024-2026 Advanced Micro Devices, Inc. All rights reserved.
 
 // ------ I N C L U D E   F I L E S -------------------------------------------
 // Local - Include Files
@@ -10,20 +10,27 @@
 #include "xrt/xrt_hw_context.h"
 #include "xrt/experimental/xrt_aie.h"
 #include "xrt/experimental/xrt_ext.h"
+#include "xrt/experimental/xrt_kernel.h"
 #include "core/common/runner/runner.h"
 #include "core/common/archive.h"
 #include "core/common/smi/smi.h"
 #include "core/common/api/bo_int.h"
 #include "xrt/detail/xclbin.h"
 
+#include <chrono>
+#include <cstring>
 #include <stdexcept>
+#include <thread>
 
 namespace XBU = XBUtilities;
 
 static constexpr uint32_t num_of_cores_strix = 32;
 constexpr size_t num_of_cores_npu3 = 12;
 static constexpr uint32_t total_ops_strix = 196608; //192K OPs
-constexpr uint64_t total_ops_npu3 = 2097152; // 2,097,152 OPs
+constexpr uint64_t total_ops_npu3 = 6291456000; // 6,291,456,000 OPs
+
+constexpr size_t npu3_runlist_size = 800; // number of runs queued in the runlist
+constexpr auto npu3_clock_sample_delay = std::chrono::milliseconds(1);
 
 /**
  * Get GEMM clock frequency in MHz for TOPS calculation from clock topology.
@@ -137,7 +144,6 @@ run_npu3(const std::shared_ptr<xrt_core::device>& dev, const xrt_core::archive* 
     xrt::hw_context hwctx(working_dev, program);
 
     xrt::ext::kernel kernel(hwctx, "DPU");
-    xrt::run run {kernel};
 
     //Configure the debug buffer
     std::map<uint32_t, size_t> buf_map; //uc index, size of buffer
@@ -148,14 +154,24 @@ run_npu3(const std::shared_ptr<xrt_core::device>& dev, const xrt_core::archive* 
 
     xrt_core::bo_int::config_bo(bo, buf_map);
 
-    uint64_t clock_mhz = get_clock(dev);
+    // Throughput mode: queue enough runs, sample clock while the list is still executing
+    xrt::runlist runlist(hwctx);
+    for (size_t i = 0; i < npu3_runlist_size; ++i)
+      runlist.add(xrt::run{kernel});
+
+    runlist.execute();
+    uint64_t clock_mhz = 0;
+    do {
+      std::this_thread::sleep_for(npu3_clock_sample_delay);
+      clock_mhz = std::max(clock_mhz, get_clock(dev));
+    } while (runlist.state() < ERT_CMD_STATE_COMPLETED);
+
+    if (clock_mhz == 0)
+      throw std::runtime_error("Unable to determine NPU clock frequency");
+
     double period_ns = clock_period_ns(clock_mhz);
 
-    for (int i = 0; i < 100; i++) { // NOLINT
-      run.start();
-      run.wait2();
-    }
-
+    runlist.wait();
     bo.sync(XCL_BO_SYNC_BO_FROM_DEVICE);
 
     double total_cycle_count = 0.0;
@@ -164,13 +180,12 @@ run_npu3(const std::shared_ptr<xrt_core::device>& dev, const xrt_core::archive* 
       total_cycle_count += cycle_count;
     }
 
-    double cycle_count_per_core = total_cycle_count / num_of_cores_npu3;
-    double gops_per_core = (static_cast<double>(total_ops_npu3) * 1e9) / (cycle_count_per_core * period_ns); // NOLINT
-    double tops_per_core = gops_per_core / 1e12; // NOLINT
-    double aie4_tops_all_cores = tops_per_core * num_of_cores_npu3;
+    // total_ops_npu3 is ops across all cores; use avg cycle count as the parallel runtime.
     double avg_cycle_count = total_cycle_count / num_of_cores_npu3;
+    double gops = (static_cast<double>(total_ops_npu3) * 1e9) / (avg_cycle_count * period_ns); // NOLINT
+    double aie4_tops = gops / 1e12; // NOLINT
 
-    log_gemm_results(ptree, aie4_tops_all_cores, avg_cycle_count, clock_mhz, period_ns);
+    log_gemm_results(ptree, aie4_tops, avg_cycle_count, clock_mhz, period_ns);
     ptree.put("status", XBValidateUtils::test_token_passed);
   }
   catch(const std::exception& e) {
@@ -196,11 +211,7 @@ TestGemm::run(const std::shared_ptr<xrt_core::device>& dev, const xrt_core::arch
   }
 
   // Determine the hardware type
-  using query = xrt_core::query::pcie_id;
-  auto pcie_id = xrt_core::device_query<query>(dev);
-
-  xrt_core::smi::smi_hardware_config smi_hrdw;
-  auto hardware_type = smi_hrdw.get_hardware_type(pcie_id);
+  auto hardware_type = XBUtilities::get_hardware_type(dev.get());
 
   if (XBUtilities::is_strix_hardware(hardware_type))
     run_strix(dev, archive, ptree);

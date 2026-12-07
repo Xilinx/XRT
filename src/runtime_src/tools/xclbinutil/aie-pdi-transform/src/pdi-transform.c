@@ -21,6 +21,8 @@
 
 /***************************** Include Files *********************************/
 #include <stdio.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include "cdo_cmd.h"
 #include "load_pdi.h"
@@ -29,6 +31,18 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <errno.h>
+
+static int
+pointer_difference_to_u32(const char* end, const char* begin, uint32_t* result)
+{
+    const ptrdiff_t difference = end - begin;
+
+    if (difference < 0 || (uint64_t)difference > UINT32_MAX)
+        return 0;
+
+    *result = (uint32_t)difference;
+    return 1;
+}
 
 uint8_t XPdi_Cmd_Match(uint32_t CmdId)
 {
@@ -152,9 +166,15 @@ uint32_t XPdi_Cmd_Parse(char* pdi_buf, uint32_t BufLen, const uint32_t *Buf)
     Buf += Cmd.Size;
     BufLen -= Cmd.Size;
   }
-  // printf("buf len is %ld\n", cur_pdi_buf - pdi_buf);
-  XCdo_Print("buf len is %ld\n", cur_pdi_buf - pdi_buf);
-  return cur_pdi_buf - pdi_buf;
+  
+  uint32_t parsed_length = 0;
+  if (!pointer_difference_to_u32(cur_pdi_buf, pdi_buf, &parsed_length)) {
+      XCdo_PError("Parsed command length exceeds the supported range\n");
+      return 0;
+  }
+  // printf("buf len is %u\n", parsed_length);
+  XCdo_Print("buf len is %u\n", parsed_length);
+  return parsed_length;
 }
 
 uint8_t is_bss(uint32_t dst_addr)
@@ -227,8 +247,15 @@ uint32_t XPdi_Buf_Parse(char* pdi_buf, uint32_t CBufLen, uint32_t BufLen, const 
             ((uint32_t*)pdi_buf)[3] = ((uint32_t*)pdi_buf)[3] | (1 << 16);
           }
           //point to the offset location of data.
-          ((uint32_t*)pdi_buf)[2] = data_buf - odata_buf;
+            //point to the offset location of data.
+          uint32_t data_offset = 0;
+          if (!pointer_difference_to_u32(data_buf, odata_buf, &data_offset)) {
+              XCdo_PError("PDI data offset exceeds the supported range\n");
+              return 0;
+          }
+          ((uint32_t*)pdi_buf)[2] = data_offset;
           data_buf += mem_len;
+         
           //move cmd pointer
           pdi_buf += cmd_len;
           // printf("dma len %d \n", mem_len);
@@ -244,8 +271,13 @@ uint32_t XPdi_Buf_Parse(char* pdi_buf, uint32_t CBufLen, uint32_t BufLen, const 
   // printf("the all zero dma data length is  %d\n", dma_zero_data_size);
   XCdo_Print("the all zero dma data length is  %d\n", dma_zero_data_size);
 
-  return data_buf - obuf;
+  uint32_t total_length = 0;
+  if (!pointer_difference_to_u32(data_buf, obuf, &total_length)) {
+      XCdo_PError("Transformed PDI length exceeds the supported range\n");
+      return 0;
+  }
 
+  return total_length;
 }
 
 void XPdi_Export(const XPdiLoad* PdiLoad, const char* pdi_file_out)
@@ -331,6 +363,18 @@ void XPdi_Compress_Transform(XPdiLoad* PdiLoad, const char* pdi_file_out)
 {
   uint32_t BufLen = 0/*, Ret*/;
   /*const*/ uint32_t *Buf = NULL;
+  uint32_t HdrLen = PDI_IMAGE_HDR_TABLE_OFFSET + sizeof(XilPdi_ImgHdrTbl) +
+        sizeof(XilPdi_ImgHdr) + sizeof(XilPdi_PrtnHdr);
+  const uint32_t cdo_hdr_bytes = XCDO_CDO_HDR_LEN * sizeof(uint32_t);
+  /* Each input word can expand to two output words. */
+  const size_t out_bytes_per_word = 2U * sizeof(uint32_t);
+
+  if (!PdiLoad || !PdiLoad->PdiPtr ||
+      PdiLoad->PdiLen < HdrLen + cdo_hdr_bytes) {
+    XCdo_PError("Failed to transform PDI, input is shorter than the CDO header.\n\r");
+    return;
+  }
+
   //Check whether the PDI already get transformed or not.
   if (XPdi_Header_Transform_Type(PdiLoad, NULL) != NOTRANFORM) {
     printf("PDI is in tranform format can not compress again, do normal pdi load.");
@@ -343,10 +387,24 @@ void XPdi_Compress_Transform(XPdiLoad* PdiLoad, const char* pdi_file_out)
   XPdi_GetFirstPrtn(PdiLoad, &CdoLoad);
   ParseBufFromCDO(&Buf, &BufLen, &CdoLoad);
 
+  /* BufLen is a word count from the CDO header. Reject a value past the
+   * bytes present, and a value whose output would wrap size_t. The cast
+   * keeps the compare from being tautological on 64-bit. */
+  const size_t header_bytes = (size_t)HdrLen + cdo_hdr_bytes;
+  if (CdoLoad.CdoLen < cdo_hdr_bytes ||
+      BufLen > CdoLoad.CdoLen / sizeof(*Buf) - XCDO_CDO_HDR_LEN ||
+      (size_t)BufLen > (SIZE_MAX - header_bytes) / out_bytes_per_word) {
+    XCdo_PError("Failed to transform PDI, invalid cdo length %u, Buflen %u.\n\r",
+                CdoLoad.CdoLen, BufLen);
+    return;
+  }
+
   //Prepare the new PDI memory
-  char* pdi_buf = (char *)malloc((size_t)BufLen * 2 * 4);
-  uint32_t HdrLen = PDI_IMAGE_HDR_TABLE_OFFSET + sizeof(XilPdi_ImgHdrTbl) +
-        sizeof(XilPdi_ImgHdr) + sizeof(XilPdi_PrtnHdr);
+  char* pdi_buf = (char *)malloc(header_bytes + (size_t)BufLen * out_bytes_per_word);
+  if (!pdi_buf) {
+    XCdo_PError("Failed to allocate transformed PDI buffer.\n\r");
+    return;
+  }
 
   //Copy the PDI header
   XPdiLoad newPdiLoad;
@@ -367,12 +425,24 @@ void XPdi_Compress_Transform(XPdiLoad* PdiLoad, const char* pdi_file_out)
   uint32_t Cmd_len = XPdi_Cmd_Parse(cdo_buf +
              (XCDO_CDO_HDR_LEN * sizeof(uint32_t)), BufLen, Buf);
 
+  if (Cmd_len == 0) {
+    XCdo_PError("Failed to parse PDI command zone - buffer overflow or empty PDI\n");
+    free(pdi_buf);
+    return;
+  }
+
   //Change the pdi header to mark that this is a tranform/compress pdi
   XPdi_Header_Set_Transform_Type(&newPdiLoad, CMDDATASPERATE, Cmd_len);
 
   //Parse and generate the data zone
   uint32_t TotalCdoLen = XPdi_Buf_Parse(cdo_buf  +
              (XCDO_CDO_HDR_LEN * sizeof(uint32_t)), Cmd_len, BufLen, (const char*)Buf);
+
+  if (TotalCdoLen == 0) {
+    XCdo_PError("Failed to parse PDI data zone - buffer overflow or malformed PDI\n");
+    free(pdi_buf);
+    return;
+  }
 
   //Update the pdi length.
   //TotalCdoLen is the total size of cdo command zone + data zone

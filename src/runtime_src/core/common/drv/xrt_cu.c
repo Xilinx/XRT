@@ -13,6 +13,7 @@
 
 #include <linux/delay.h>
 #include <linux/math64.h>
+#include <linux/timer.h>
 #include "kds_client.h"
 #include "xrt_cu.h"
 
@@ -76,7 +77,7 @@ ssize_t xrt_cu_circ_consume_all(struct xrt_cu *xcu, char *buf, size_t size)
 static void cu_timer(unsigned long data)
 {
 	struct xrt_cu *xcu = (struct xrt_cu *)data;
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 16, 0)
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 16, 0) && !defined(timer_container_of)
 static void cu_timer(struct timer_list *t)
 {
 	struct xrt_cu *xcu = from_timer(xcu, t, timer);
@@ -97,7 +98,7 @@ static void cu_timer(struct timer_list *t)
 static void cu_stats_timer(unsigned long data)
 {
 	struct xrt_cu *xcu = (struct xrt_cu *)data;
-#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 16, 0)
+#elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 16, 0) && !defined(timer_container_of)
 static void cu_stats_timer(struct timer_list *t)
 {
 	struct xrt_cu *xcu = from_timer(xcu, t, stats.stats_timer);
@@ -397,8 +398,14 @@ static inline int process_rq(struct xrt_cu *xcu)
 
 	/* if successfully get credit, you must start cu */
 	if (xrt_cu_submit_config(xcu, xcmd)) {
+		/* A rejected configure left on rq is retried forever. */
 		xrt_cu_put_credit(xcu, 1);
-		return 0;
+		xcmd->status = KDS_ERROR;
+		dst_q = &xcu->cq;
+		dst_len = &xcu->num_cq;
+		move_to_queue(xcmd, dst_q, dst_len);
+		--xcu->num_rq;
+		return 1;
 	}
 	xrt_cu_start(xcu);
 	if (xcu->thread) {

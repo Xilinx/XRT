@@ -6,6 +6,8 @@
 // This file defines implementation extensions to the XRT ELF APIs.
 // It provides access to xrt::elf_impl class that is not
 // directly exposed to end users.
+#include "core/common/aiebu/src/cpp/include/aiebu/elf.h"
+
 #include "core/common/config.h"
 #include "core/common/xclbin_parser.h"
 #include "core/include/xrt/experimental/xrt_elf.h"
@@ -14,217 +16,22 @@
 
 #include "ert.h"
 
-#include <elfio/elfio.hpp>
-
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <unordered_set>
 #include <memory>
 #include <set>
 #include <string>
-#include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
+
+namespace xrt_core { class device; }
 
 namespace xrt {
 
-////////////////////////////////////////////////////////////////
-// buf - wrapper for holding ELF section data
-//
-// Uses std::string_view for zero-copy non-owning view of
-// ELFIO section data.
-// Padding stored separately to avoid copying section data.
-////////////////////////////////////////////////////////////////
-struct buf
-{
-private:
-  // Non-owning views into ELFIO or external data
-  std::vector<std::string_view> m_views;
-
-  // Padding buffer - only allocated when AIE2PS/AIE4 needs page alignment
-  // Stored separately to avoid copying section data
-  std::vector<uint8_t> m_padding_buffer;
-
-public:
-  buf() = default;
-
-  // Append section data without copying (zero-copy from ELFIO)
-  void
-  append_section_data(const ELFIO::section* sec)
-  {
-    if (sec && sec->get_size() > 0) {
-      m_views.emplace_back(sec->get_data(), sec->get_size());
-    }
-  }
-
-  // Overload for smart pointers (from ELFIO range-based for loops)
-  void
-  append_section_data(const std::unique_ptr<ELFIO::section>& sec)
-  {
-    append_section_data(sec.get());
-  }
-
-  // Add padding to reach target size (for AIE2PS/AIE4 page alignment)
-  // Only allocates memory for padding zeros, NOT for existing section data!
-  void
-  add_padding_to_size(size_t target_size)
-  {
-    size_t current = size();
-    if (target_size > current) {
-      size_t padding_size = target_size - current;
-      m_padding_buffer.resize(padding_size, 0);
-      m_views.emplace_back(
-        reinterpret_cast<const char*>(m_padding_buffer.data()),
-        padding_size
-      );
-    }
-  }
-
-  // Get total size across all views
-  size_t
-  size() const
-  {
-    size_t total = 0;
-    for (const auto& view : m_views) {
-      total += view.size();
-    }
-    return total;
-  }
-
-  // Copy all views to destination buffer
-  // Iterates views and copies directly - used for copying to device BOs
-  void
-  copy_to(void* dest) const
-  {
-    auto* dst = static_cast<uint8_t*>(dest);
-    for (const auto& view : m_views) {
-      std::memcpy(dst, view.data(), view.size());
-      dst += view.size();
-    }
-  }
-
-  // Get data pointer - only works for single view (zero-copy)
-  // Used by patcher that needs direct memory access
-  const uint8_t*
-  data() const
-  {
-    if (m_views.size() == 1) {
-      return reinterpret_cast<const uint8_t*>(m_views[0].data());
-    }
-
-    // Multiple views: cannot provide direct pointer
-    // Caller should use copy_to() instead
-    throw std::runtime_error(
-      "Cannot get direct pointer from buffer with multiple views. "
-      "Use copy_to() to copy data instead."
-    );
-  }
-
-  // Create std::string from views (for debug/trace)
-  std::string
-  to_string() const
-  {
-    std::string result;
-    result.reserve(size());
-    for (const auto& view : m_views) {
-      result.append(view);
-    }
-    return result;
-  }
-
-  static const buf&
-  get_empty_buf()
-  {
-    static const buf b = {};
-    return b;
-  }
-};
-
-// Aliases for different ELF section buffers
-using instr_buf = buf;
-using control_packet = buf;
-using ctrlcode = buf; // represents control code for column or partition
-
 // Alias for kernel argument type
 using xarg = xrt_core::xclbin::kernel_argument;
-
-// Forward declaration
-class elf_impl;
-
-////////////////////////////////////////////////////////////////
-// Platform-specific configuration structures
-// These structures hold references to ELF data needed by
-// module_run classes.
-////////////////////////////////////////////////////////////////
-
-// Configuration for AIE2P platform
-struct module_config_aie_gen2
-{
-  // NOLINTBEGIN
-  // Reference members are safe here: module_run holds shared_ptr<elf_impl>
-  // ensuring data lifetime, and these configs are temporary parameter bundles
-  // used only during construction.
-
-  // Reference to instruction buffer data
-  const instr_buf& instr_data;
-
-  // Reference to control packet buffer (may be empty)
-  const control_packet& ctrl_packet_data;
-
-  // References to preemption save/restore buffers (may be empty)
-  const buf& preempt_save_data;
-  const buf& preempt_restore_data;
-
-  // Size of scratch pad memory per column
-  size_t scratch_pad_mem_size;
-
-  // Control scratch pad memory size (0 if not present)
-  size_t ctrl_scratch_pad_mem_size;
-
-  // Reference to PDI symbols that need patching
-  const std::unordered_set<std::string>& patch_pdi_symbols;
-
-  // Reference to control packet preemption dynamic symbols
-  const std::set<std::string>& ctrlpkt_pm_dynsyms;
-
-  // Reference to control packet preemption buffers map
-  const std::map<std::string, buf>& ctrlpkt_pm_bufs;
-  // NOLINTEND
-
-  // Flag indicating if preemption sections exist
-  bool has_preemption;
-
-  // Parent elf_impl pointer for accessing PDI buffers
-  elf_impl* elf_parent;
-};
-
-// Configuration for AIE2PS/AIE4 platform
-struct module_config_aie_gen2_plus
-{
-  // NOLINTBEGIN
-  // Reference members are safe here: module_run holds shared_ptr<elf_impl>
-  // ensuring data lifetime, and these configs are temporary parameter bundles
-  // used only during construction.
-
-  // Reference to control codes for each column
-  const std::vector<ctrlcode>& ctrlcodes;
-
-  // Reference to control packet buffers map
-  const std::map<std::string, buf>& ctrlpkt_bufs;
-
-  // Reference to dump buffer for debug/trace
-  const buf& dump_buf;
-
-  // Size of scratch pad memory per column
-  size_t scratch_pad_mem_size;
-  // NOLINTEND
-
-  // Parent elf_impl pointer for any mutable operations
-  elf_impl* elf_parent;
-};
-
-// Variant type for platform-specific module configuration
-using module_config = std::variant<module_config_aie_gen2, module_config_aie_gen2_plus>;
 
 ////////////////////////////////////////////////////////////////
 // elf_impl - Base implementation class for xrt::elf
@@ -241,34 +48,12 @@ protected:
   // classes for simplicity and avoids unnecessary boilerplate setters,
   // getters code
   // NOLINTBEGIN
-  ELFIO::elfio m_elfio;
+  aiebu::elf m_elf;
   xrt::elf::platform m_platform;
   std::string m_path; // file path from which elf was loaded, empty if loaded from stream/buffer
 
-  /* Parsed ELF data structures */
-  // lookup map for section index to group index
-  std::map<uint32_t, uint32_t> m_section_to_group_map;
-
-  // map of group id (ctrl code id) to vector of section indices
-  std::map<uint32_t, std::vector<uint32_t>> m_group_to_sections_map;
-
-  // lookup map for kernel + sub kernel name to grp idx(ctrl code id)
-  std::map<std::string, uint32_t> m_kernel_name_to_id_map;
-
-  // Kernel data collected during parsing (name -> args)
-  // This is populated during group section parsing and used to build elf::kernel objects
-  std::map<std::string, std::vector<xarg>> m_kernel_args_map;
-
-  // Map that stores available subkernels/instances of a kernel
-  // key - kernel name, value - vector of subkernel/instance names
-  std::map<std::string, std::vector<std::string>> m_kernel_to_subkernels_map;
-
-  // Final kernel objects built from m_kernel_args_map and m_kernel_to_subkernels_map
+  // Final kernel objects
   std::vector<elf::kernel> m_kernels;
-
-  // Map for custom sections
-  // key - custom section name, value - custom section data
-  std::map<std::string, detail::span<const char>> m_custom_section_map;
 
   /* Patcher related types and data - common between all platforms */
   // Aliases for patcher types
@@ -282,73 +67,13 @@ protected:
   // Stores static configuration only
   std::map<uint32_t, std::map<std::string, patcher_config>> m_arg2patcher;
 
-  // Constants for parsing rela addend field
-  // rela->addend have offset to base-bo-addr info along with schema
-  // [0:3] bit are used for patching schema, [4:31] used for base-bo-addr
-  static constexpr uint32_t addend_shift = 4;
-  static constexpr uint32_t addend_mask = ~((uint32_t)0) << addend_shift;
-  static constexpr uint32_t schema_mask = ~addend_mask;
-
   // NOLINTEND
 
   // elf_impl() - constructor
-  // 
-  // @elfio:  In memory ELFIO object
-  // @platform: ?
-  // @path: file path if ELFIO was loaded from from a file, empty otherwise
-  elf_impl(ELFIO::elfio&& elfio, elf::platform platform, std::string path);
-
-  // Parse sections in the ELF and populate internal maps
-  void
-  parse_sections();
-
-private:
-  ////////////////////////////////////////////////////////////////
-  // Private helper structures and methods
-  ////////////////////////////////////////////////////////////////
-
-  // Symbol information extracted from .symtab section
-  struct symbol_info {
-    std::string name;
-    unsigned char type = 0;
-    ELFIO::Elf_Half section_index = UINT16_MAX;
-  };
-
-  // Get symbol information from .symtab at given index
-  symbol_info
-  get_symbol_from_symtab(uint32_t sym_index) const;
-
-  // Extract kernel name from demangled signature
-  static std::string
-  extract_kernel_name(const std::string& signature);
-
-  // Check if kernel already exists in m_kernel_args_map
-  bool
-  kernel_exists(const std::string& kernel_name) const;
-
-  // Add kernel arguments to m_kernel_args_map during parsing
-  void
-  add_kernel_info(const std::string& kernel_name, const std::string& signature);
-
-  // Build elf::kernel objects from collected kernel data
-  void
-  finalize_kernels();
-
-  // Parse .symtab section to extract kernel and subkernel information
-  std::pair<std::string, std::string>
-  get_kernel_subkernel_from_symtab(uint32_t sym_index);
-
-  // Initialize maps for legacy ELF without .group sections
-  void
-  init_legacy_section_maps();
-
-  // Parse a single .group section and update maps
-  void
-  parse_single_group_section(const ELFIO::section* section);
-
-  // Parse custom sections and populate corresponding map
-  void
-  parse_custom_sections(const std::vector<uint32_t>& custom_section_ids);
+  //
+  // @elf:  Parsed aiebu::elf object
+  // @path: file path if loaded from a file, empty otherwise
+  elf_impl(aiebu::elf&& elf, std::string path);
 
 public:
   virtual ~elf_impl() = default;
@@ -359,11 +84,16 @@ public:
   elf_impl& operator=(const elf_impl&) = delete;
   elf_impl& operator=(elf_impl&&) = delete;
 
-  // Get raw ELFIO object reference
-  const ELFIO::elfio&
-  get_elfio() const
+  const aiebu::elf&
+  get_aiebu_elf() const
   {
-    return m_elfio;
+    return m_elf;
+  }
+
+  void
+  save(std::ostream& stream) const
+  {
+    m_elf.save(stream);
   }
 
   // Get the filename this ELF was loaded from (empty if loaded from buffer/stream)
@@ -377,27 +107,22 @@ public:
   xrt::uuid
   get_cfg_uuid() const;
 
-  // Extract section data by name
-  std::vector<uint8_t>
-  get_section(const std::string& sname);
-
-  // Get note data from ELF section
-  std::string
-  get_note(const ELFIO::section* section, ELFIO::Elf_Word note_num) const;
-
   // Get partition size from ELF notes
   uint32_t
   get_partition_size() const;
 
   // Check if this is a full ELF (contains all info for hw context)
   bool
-  is_full_elf() const;
+  is_full_elf() const
+  {
+    return m_elf.is_full_elf();
+  }
 
   // Get OS ABI from ELF header
   uint8_t
   get_os_abi() const
   {
-    return m_elfio.get_os_abi();
+    return m_elf.get_os_abi();
   }
 
   // Get platform type
@@ -417,38 +142,28 @@ public:
   // Get ABI version as (major, minor) pair
   // Version byte format: upper nibble = major, lower nibble = minor
   std::pair<uint8_t, uint8_t>
-  get_abi_version() const;
+  get_abi_version() const
+  {
+    return m_elf.get_abi_version();
+  }
 
   // Check if ELF uses .group sections (version-dependent)
   virtual bool
   is_group_elf() const = 0;
 
-  // Get module configuration for a specific control code id
-  // Returns variant containing platform-specific config structure
-  // for the platform. Derived classes override to provide their
-  // specific configuration.
-  virtual module_config
-  get_module_config(uint32_t ctrl_code_id) = 0;
-
-
-  // PDI buffer accessors
-  // These remain as virtual methods since PDI buffers may be
-  // created lazily and cached
-  // Get PDI buffer data for a symbol
-  virtual const buf&
-  get_pdi(const std::string&) const
+  // Get control code id from kernel name — identical for all platforms.
+  uint32_t
+  get_ctrlcode_id(const std::string& name) const
   {
-    throw std::runtime_error("get_pdi not supported on this platform");
+    return m_elf.get_ctrlcode_id(name);
   }
 
-  // Get control code id from kernel name
-  // Looks up kernel + subkernel name in the kernel name to id map
-  virtual uint32_t
-  get_ctrlcode_id(const std::string& name) const = 0;
+  // Get the ERT command opcode in ELF flow
+  virtual ert_cmd_opcode
+  get_ert_opcode() const = 0;
 
-  // Get patcher configs for a specific ctrl code id
-  // Returns const pointer to shared configs owned by elf_impl (avoids copying)
-  // module_run creates symbol_patcher objects from these configs
+  // Get patcher configs for a specific ctrl code id.
+  // Returns const pointer into m_arg2patcher — zero-copy, used on hot path.
   const std::map<std::string, patcher_config>*
   get_patcher_configs(uint32_t ctrl_code_id) const
   {
@@ -458,14 +173,60 @@ public:
     return nullptr;
   }
 
-  // Get the ERT command opcode in ELF flow
-  virtual ert_cmd_opcode
-  get_ert_opcode() const = 0;
+  // ---- All buffer accessors forward directly to aiebu::elf ----
+  // module_run calls these with the ctrl_code_id it already holds,
+  // allocates a BO of the returned size, then copies into the BO mapping.
 
-  // Get custom section data by name
-  // Returns span of custom section data
-  detail::span<const char>
-  get_custom_section(const std::string& name) const;
+  // gen2: instruction buffer
+  size_t get_instr_buf_size(uint32_t id) const { return m_elf.get_instr_buf_size(id); }
+  void   copy_instr_buf(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_instr_buf(id, d); }
+
+  // gen2: control packet buffer
+  size_t get_ctrl_packet_size(uint32_t id) const { return m_elf.get_ctrl_packet_size(id); }
+  void   copy_ctrl_packet(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrl_packet(id, d); }
+
+  // gen2: preemption save / restore buffers
+  size_t get_preempt_save_size(uint32_t id) const { return m_elf.get_preempt_save_size(id); }
+  void   copy_preempt_save(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_preempt_save(id, d); }
+  size_t get_preempt_restore_size(uint32_t id) const { return m_elf.get_preempt_restore_size(id); }
+  void   copy_preempt_restore(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_preempt_restore(id, d); }
+  bool   has_preemption() const { return m_elf.has_preemption(); }
+
+  // gen2: PDI buffers
+  // O(1) lookup of PDI symbols for a ctrl-code-id; no copy.
+  const std::unordered_set<std::string>&
+  get_pdi_symbols(uint32_t ctrl_code_id) const { return m_elf.get_pdi_symbols(ctrl_code_id); }
+
+  size_t get_pdi_size(const std::string& sym) const { return m_elf.get_pdi_size(sym); }
+  void   copy_pdi(const std::string& sym, aiebu::detail::span<std::byte> d) const { m_elf.copy_pdi(sym, d); }
+
+  // gen2: ctrlpkt preemption buffers
+  const std::set<std::string>& get_ctrlpkt_pm_dynsyms() const { return m_elf.get_ctrlpkt_pm_dynsyms(); }
+  size_t get_ctrlpkt_pm_buf_size(const std::string& sym) const { return m_elf.get_ctrlpkt_pm_buf_size(sym); }
+  void   copy_ctrlpkt_pm_buf(const std::string& sym, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrlpkt_pm_buf(sym, d); }
+
+  // gen2: ctrl scratch pad memory size
+  size_t get_ctrl_scratch_pad_mem_size() const { return m_elf.get_ctrl_scratch_pad_mem_size(); }
+
+  // gen2plus: column ctrl-code buffers
+  size_t get_column_count(uint32_t id) const { return m_elf.get_column_count(id); }
+  size_t get_ctrlcode_col_size(uint32_t id, uint32_t col) const { return m_elf.get_ctrlcode_size(id, col); }
+  void   copy_ctrlcode_col(uint32_t id, uint32_t col, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrlcode(id, col, d); }
+
+  // gen2plus: ctrlpkt buffers
+  // Prefer for_each_ctrlpkt() for iteration — avoids the vector<string> heap allocation.
+  std::vector<std::string> get_ctrlpkt_section_names(uint32_t id) const { return m_elf.get_ctrlpkt_section_names(id); }
+  size_t get_ctrlpkt_size(uint32_t id, const std::string& name) const { return m_elf.get_ctrlpkt_size(id, name); }
+  void   copy_ctrlpkt(uint32_t id, const std::string& name, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrlpkt(id, name, d); }
+
+  void
+  for_each_ctrlpkt(uint32_t id,
+                   const std::function<void(const std::string&, size_t)>& f) const
+  { m_elf.for_each_ctrlpkt(id, f); }
+
+  // gen2plus: dump buffer
+  size_t get_dump_buf_size(uint32_t id) const { return m_elf.get_dump_buf_size(id); }
+  void   copy_dump_buf(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_dump_buf(id, d); }
 };
 
 } // namespace xrt
@@ -485,6 +246,20 @@ get_kernel_properties_and_args(std::shared_ptr<xrt::elf_impl> elf_impl,
 // Empty string if ELF was loaded from buffer/stream
 std::string
 get_filename(const xrt::elf_impl* elf_impl);
+
+// Package a raw AIE coredump blob into an ET_CORE ELF with metadata.
+// Metadata (timestamp, firmware version, device info, context status) is built
+// internally by querying the device.  The AIE architecture is derived from the
+// ELF's OS/ABI byte.
+//
+// uuid: UUID to embed in the coredump metadata.  Pass the UUID of the specific
+//   ELF that caused the fault (e.g. the timed-out run's ELF).  Pass empty string
+//   when no single ELF is attributable — e.g. a partition-level dump triggered
+//   from the public API where multiple ELFs may be loaded.
+std::vector<char>
+make_aie_coredump_elf(const xrt::elf& elf, const std::vector<char>& blob,
+                      const xrt_core::device* device, uint32_t slot,
+                      const std::string& uuid = "");
 
 } // namespace xrt_core::elf_int
 

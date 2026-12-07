@@ -64,6 +64,7 @@
 #include <condition_variable>
 #include <chrono>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -519,9 +520,12 @@ cu_access_mode(xrt::hw_context::access_mode mode)
 // Data members should be moved to xrt_core::device, but
 // some are maintained in shim and not accessible outside
 // What's worse is that not all data members are in all shims
-struct device_type
+class device_type
 {
+public:
   std::shared_ptr<xrt_core::device> core_device;
+
+private:
   xrt_core::bo_cache exec_buffer_cache;
   uint32_t uid; // internal unique id for debug
 
@@ -534,6 +538,7 @@ struct device_type
     return count++;
   }
 
+public:
   explicit
   device_type(xrtDeviceHandle dhdl)
     : core_device(xrt_core::device_int::get_core_device(dhdl))
@@ -546,7 +551,7 @@ struct device_type
   explicit
   device_type(std::shared_ptr<xrt_core::device> cdev)
     : core_device(std::move(cdev))
-    , exec_buffer_cache(core_device->get_device_handle(), cache_size)
+    , exec_buffer_cache(core_device, cache_size)
     , uid(create_uid())
   {
     XRT_DEBUGF("device_type::device_type(%d)\n", uid);
@@ -568,6 +573,14 @@ struct device_type
   create_exec_buf()
   {
     return exec_buffer_cache.alloc<CommandType>();
+  }
+
+  template <typename CommandType>
+  void
+  release_exec_buf(xrt_core::bo_cache::cmd_bo<CommandType>&& execbuf)
+  {
+    execbuf.first->reset(); // notify shim of recycled buffer
+    exec_buffer_cache.release(std::move(execbuf));
   }
 
   xrt_core::device*
@@ -635,6 +648,7 @@ private:
 // then behavior is undefined.
 class ip_context
 {
+public:
   // class connectivy - Represents argument connectiviy to memory banks
   //
   // The argument connectivity is represented using a compressed bitset
@@ -645,7 +659,6 @@ class ip_context
   // @default_connection: default connectivity for an argument
   class connectivity
   {
-    static constexpr int32_t no_memidx {-1};
     static constexpr size_t max_connections {64};
     std::vector<encoded_bitset<max_connections>> connections; // indexed by argidx
     std::vector<int32_t> default_connection;                  // indexed by argidx
@@ -662,6 +675,8 @@ class ip_context
     }
 
   public:
+    static constexpr int32_t no_memidx {-1};
+
     connectivity() = default;
 
     // @xclbin: meta data
@@ -717,8 +732,6 @@ class ip_context
     }
   };
 
-
-public:
   using access_mode = xrt::kernel::cu_access_mode;
   using slot_id = xrt_core::hwctx_handle::slot_id;
 
@@ -900,12 +913,14 @@ public:
   {
     XRT_DEBUGF("kernel_command::~kernel_command(%d)\n", m_uid);
 
-    // Notify shim that any BOs bound to this kernel command are no
-    // longer used by the command.
-    get_exec_bo()->reset();
-
-    // This is problematic, bo_cache should return managed BOs
-    m_device->exec_buffer_cache.release(std::move(m_execbuf));
+    // Recycle the exec buffer only if the command is done.  A command
+    // that is still in progress, because its owner was destructed
+    // without waiting, may still be in use by the hardware and its
+    // state may be updated on completion.  In that case the buffer is
+    // destructed with this object instead of being returned to the
+    // cache, where it could be reused by another command.
+    if (is_done())
+      m_device->release_exec_buf(std::move(m_execbuf));
   }
 
   kernel_command(const kernel_command&) = delete;
@@ -934,6 +949,43 @@ public:
   {
     std::lock_guard<std::mutex> lk(m_mutex);
     return m_done;
+  }
+
+  // Check if the command was started as a managed command, which is
+  // completed by the thread of the hw queue and notified through
+  // callbacks.
+  bool
+  is_managed() const
+  {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    return m_managed;
+  }
+
+  // Wait for a command that is still in progress when its owner is
+  // destructed, so that the hardware is done with the command and its
+  // resources before they are released or reused.  Return true if the
+  // command is done.  Does not throw.
+  //
+  // A managed command is not waited for.  Its owner can be destructed
+  // from a callback on the thread that completes commands; waiting from
+  // that thread for a command that has not yet completed would deadlock.
+  bool
+  wait_on_destruct() const noexcept
+  {
+    try {
+      if (is_done())
+        return true;
+
+      if (is_managed())
+        return false;
+
+      wait();
+      return true;
+    }
+    catch (const std::exception& ex) {
+      xrt_core::send_exception_message(std::string("wait for command in progress failed: ") + ex.what());
+      return false;
+    }
   }
 
   // Return state of command object.  The underlying packet
@@ -988,8 +1040,10 @@ public:
       std::lock_guard<std::mutex> lk(m_mutex);
       if (!m_managed && !m_done)
         throw xrt_core::error(ENOTSUP, "Cannot add callback to running unmanaged command");
+      
       if (!m_callbacks)
         m_callbacks = std::make_unique<callback_list>();
+      
       m_callbacks->emplace_back(std::move(fcn));
       auto pkt = get_ert_packet();
       state = static_cast<ert_cmd_state>(pkt->state);
@@ -1044,6 +1098,7 @@ public:
       std::lock_guard<std::mutex> lk(m_mutex);
       if (!m_done)
         throw std::runtime_error("bad command state, can't launch");
+      
       m_managed = (m_callbacks && !m_callbacks->empty());
       m_done = false;
     }
@@ -1461,6 +1516,12 @@ public:
   is_output() const
   { return arg.dir == direction::output; }
 
+  bool
+  is_buffer() const
+  {
+    return arg.type == xarg::argtype::global || arg.type == xarg::argtype::constant;
+  }
+
   xarg::argtype
   type() const
   { return arg.type; }
@@ -1595,14 +1656,16 @@ private:
   size_t num_cumasks = 1;                     // Required number of command cu masks
   control_type protocol = control_type::none; // Default opcode
   uint32_t uid;                               // Internal unique id for debug
-  uint32_t m_ctrl_code_id = xrt_core::elf_int::no_ctrl_code_id;
-                                              // ID to identify which ctrl code to load from elf
 
+  // ID to identify which ctrl code to load from elf
+  uint32_t m_ctrl_code_id = xrt_core::elf_int::no_ctrl_code_id;
+
+  // Cache for ctrlpkt buffers, in ELF flow we create xrt::bo and fill
+  // it with ctrlpkt data. Creating ctrlpkt bo at xrt::run creation
+  // adds overhead and reduces performace, so creating a buffer
+  // pool/cache of this ctrlpkt to reduce this overhead
   std::unique_ptr<buffer_cache> m_ctrlpkt_bo_cache;
-                                              // Cache for ctrlpkt buffers, in ELF flow we create xrt::bo
-                                              // and fill it with ctrlpkt data. Creating ctrlpkt bo at xrt::run
-                                              // creation adds overhead and reduces performace, so creating a
-                                              // buffer pool/cache of this ctrlpkt to reduce this overhead
+
   std::shared_ptr<xrt_core::usage_metrics::base_logger> m_usage_logger =
       xrt_core::usage_metrics::get_usage_metrics_logger();
 
@@ -1821,23 +1884,18 @@ private:
     if (!module)
       return nullptr; // applicable only for ELF flows
 
-    // Get control packet data from ELF module configuration
-    // Control packet cache is only applicable for aie2p platform
+    // Get control packet data from ELF — only applicable for aie2p platform
     auto elf_handle = xrt_core::module_int::get_elf_handle(module);
-    auto module_config = elf_handle->get_module_config(id);
-    const auto config = std::get_if<xrt::module_config_aie_gen2>(&module_config);
-    if (!config)
-      return nullptr; // not aie2p platform, no ctrlpkt cache needed
+    if (elf_handle->get_platform() != xrt::elf::platform::aie2p)
+      return nullptr;
 
-    const auto& ctrl_packet = config->ctrl_packet_data;
-
-    if (ctrl_packet.size() == 0)
+    auto ctrlpkt_buf_size = elf_handle->get_ctrl_packet_size(id);
+    if (ctrlpkt_buf_size == 0)
       return nullptr;
 
     // Create mutable copy for buffer cache
-    std::vector<uint8_t> ctrlpkt_data(ctrl_packet.data(),
-                                      ctrl_packet.data() + ctrl_packet.size());
-    auto ctrlpkt_buf_size = ctrlpkt_data.size();
+    std::vector<uint8_t> ctrlpkt_data(ctrlpkt_buf_size);
+    elf_handle->copy_ctrl_packet(id, {reinterpret_cast<std::byte*>(ctrlpkt_data.data()), ctrlpkt_buf_size});
 
     constexpr size_t bytes_per_mb = 1024ULL * 1024ULL;
     static auto pool_memory_size = xrt_core::config::get_run_buffer_pool_memory_mb() * bytes_per_mb;
@@ -2147,11 +2205,20 @@ public:
     // for the xclbin slot, and 8 bits reserved for bo flags.  The latter
     // flags are populated when the xrt::bo object is constructed.
 
+    if (argno < 0 || static_cast<size_t>(argno) >= args.size())
+      throw xrt_core::error(EINVAL, "No such kernel argument at index " + std::to_string(argno)
+                            + " for kernel '" + name + "'");
+
     // Last (for group id) connection of first ip in this kernel
     // The group id can change if cus are trimmed based on argument
     auto& ip = ipctxs.front();  // guaranteed to be non empty
+    auto memidx = ip->arg_memidx(argno);
+    if (memidx == ip_context::connectivity::no_memidx && args[argno].is_buffer())
+      throw xrt_core::error(EINVAL, "No memory group assigned for global argument at index "
+                            + std::to_string(argno) + " of kernel '" + name + "'");
+
     xcl_bo_flags grp = {0};     // xrt_mem.h
-    grp.bank = ip->arg_memidx(argno);
+    grp.bank = memidx;
     grp.slot = ip->get_slot();
 
     // This function should return uint32_t or some same symbolic type
@@ -2427,7 +2494,8 @@ class run_impl : public std::enable_shared_from_this<run_impl>
   // By default first control code that is available is picked
   static xrt::module
   copy_module(const xrt::module& module, const xrt::hw_context& hwctx,
-              uint32_t ctrl_code_id, const xrt::bo& ctrlpkt_bo)
+              uint32_t ctrl_code_id, const xrt::bo& ctrlpkt_bo,
+              std::string kernel_name)
   {
     if (!module)
       return {};
@@ -2436,7 +2504,7 @@ class run_impl : public std::enable_shared_from_this<run_impl>
     // This buffer is empty when ELF doesn't have ctrlpkt
     return xrt_core::module_int::create_module_run(
         xrt::elf(xrt_core::module_int::get_elf_handle(module)),
-        hwctx, ctrl_code_id, ctrlpkt_bo);
+        hwctx, ctrl_code_id, ctrlpkt_bo, std::move(kernel_name));
   }
 
   // payload_size() - Number of bytes in command payload that can be
@@ -2671,6 +2739,7 @@ public:
           "set_dtrace_control_file is not supported for this run, dtrace "
           "control file is only supported for runs in ELF flow");
     }
+
     // Allow when command is not in progress: either not yet started (NEW) or
     // already done (completed/error). Reject when submitted but not yet done.
     if (!cmd->is_done())
@@ -2685,6 +2754,35 @@ public:
     // Store only after module and command payload are updated
     // clone inherits this
     m_dtrace_control_file = path;
+  }
+
+  // Turns dtrace off for this run without touching the config file fallback
+  // that an empty path in set_dtrace_control_file would select.
+  void
+  clear_dtrace_control_file()
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_module)
+      return;
+
+    // A reused run calls this on every inference past the profile window.
+    // Once the control buffer is gone, the column addresses and the ERT
+    // payload are already clear, so later calls have nothing to patch.
+    if (!xrt_core::module_int::is_dtrace_enabled(m_module)) {
+      m_dtrace_control_file.clear();
+      return;
+    }
+
+    if (!cmd->is_done())
+      throw xrt_core::error(
+          "Cannot clear dtrace control file: run has already been started and is "
+          "still in progress");
+
+    xrt_core::module_int::clear_dtrace(m_module);
+    if (m_dpu_payload)
+      xrt_core::module_int::fill_ert_dpu_data(m_module, m_dpu_payload);
+
+    m_dtrace_control_file.clear();
   }
 
   // run_type() - constructor
@@ -2703,7 +2801,7 @@ public:
   run_impl(std::shared_ptr<kernel_impl> k)
     : kernel(std::move(k))
     , m_ctrlpkt_bo(kernel->get_ctrlpkt_buffer())
-    , m_module{copy_module(kernel->get_module(), kernel->get_hw_context(), kernel->get_ctrl_code_id(), m_ctrlpkt_bo)}
+    , m_module{copy_module(kernel->get_module(), kernel->get_hw_context(), kernel->get_ctrl_code_id(), m_ctrlpkt_bo, kernel->get_full_name())}
     , m_hwqueue(kernel->get_hw_queue())
     , ips(kernel->get_ips())
     , cumask(kernel->get_cumask())
@@ -2742,18 +2840,27 @@ public:
   virtual
   ~run_impl()
   {
-    // It is a fatal error to destruct a run_impl while its command is
-    // still in progress.  But only abort if there are no live
-    // exception objects.
+    XRT_DEBUGF("-> run_impl::~run_impl(%d)\n" , uid);
+    // It is an error to destruct a run_impl while its command is still
+    // in progress, wait() must have been called first.  The error is
+    // reported, but is not fatal.  Wait for the command to complete, so
+    // that the hardware is done with the ctrlpkt buffer before it is
+    // released to the kernel's cache.  If the command is not done after
+    // the wait, the buffer is not released, as the hardware may still
+    // be reading it and another run could overwrite it.
     if (!cmd->is_done()) {
       xrt_core::send_exception_message("xrt::run destructed while command is still in progress");
-      if (!std::uncaught_exceptions())
-        std::abort();
+
+      if (!cmd->wait_on_destruct()) {
+        XRT_DEBUGF("<- run_impl::~run_impl(%d)\n" , uid);
+        return;
+      }
     }
 
-    XRT_DEBUGF("run_impl::~run_impl(%d)\n" , uid);
     if (m_ctrlpkt_bo)
       kernel->release_ctrlpkt_buffer(std::move(m_ctrlpkt_bo));
+
+    XRT_DEBUGF("<- run_impl::~run_impl(%d)\n" , uid);
   }
 
   run_impl(const run_impl&) = delete;
@@ -2808,13 +2915,13 @@ public:
   }
 
   void
-  set_runlist(const runlist_impl*)
+  set_runlist(const runlist_impl*) noexcept
   {
     ++m_runlist_counter;
   }
 
   void
-  clear_runlist()
+  clear_runlist() noexcept
   {
     --m_runlist_counter;
   }
@@ -2996,6 +3103,8 @@ public:
   void
   prep_start()
   {
+    xrt_core::xdp::run_start(this);
+
     if (m_module) {
       // Sync the module to device to ensure any patches are applied,
       // noop if module patching hasn't changed since last sync.
@@ -3038,9 +3147,6 @@ public:
       throw xrt_core::error("Run object belongs to a runlist and cannot be explicitly started");
 
     prep_start();
-
-    // XDP profiling hook - called immediately before run is submitted
-    xrt_core::xdp::run_start(this);
 
     // log kernel start info
     // This is in critical path, we need to reduce log overhead
@@ -3152,7 +3258,12 @@ public:
   }
 
   // abort_coredump_or_noop() - AIE coredump if enabled
-  // Dump core and abort, or do nothing.
+  // Write AIE coredump ELF to the configured file then abort.
+  // std::abort() ensures the OS reclaims driver resources (hw_context, hardware
+  // state) after a timeout. Users who set xrt.ini to capture AIE coredump
+  // would get coredump and don't see the timeout exception message.
+  // The timeout excpetion message is seen only w/o this xrt.ini setting
+  // This coredump functionality is not applicable to non-elf flow
   void
   abort_coredump_or_noop(ert_cmd_state state) const
   {
@@ -3165,12 +3276,22 @@ public:
 
     try {
       auto hwctx = kernel->get_hw_context();
-      auto core = hwctx.get_aie_coredump();  // may throw
+      // Use the ELF from this run's own module
+      // Each ELF has its own UUID; using the run's module ensures the
+      // correct UUID is embedded in the coredump metadata.
+      if (!m_module)
+        throw std::runtime_error("AIE coredump ELF not available: no ELF associated with this run");
+
+      auto elf = xrt::elf{xrt_core::module_int::get_elf_handle(m_module)};
+
+      auto core = xrt_core::hw_context_int::get_aie_coredump_elf(hwctx, elf);
 
       std::ofstream ostr{file, std::ios::binary};
       if (!ostr)
         throw std::runtime_error("Could not open '" + file + "' for writing");
+
       ostr.write(core.data(), static_cast<std::streamsize>(core.size()));
+      ostr.flush();  // flush before abort — destructors do not run after std::abort()
       std::abort();
     }
     catch (const std::exception& ex) {
@@ -3244,7 +3365,16 @@ public:
   ert_cmd_state
   state() const
   {
-    return cmd->get_state();
+    auto s = cmd->get_state();
+    // Dump logs if terminal state is reached
+    // (i.e., completed, error, abort, or timeout)
+    if (s == ERT_CMD_STATE_COMPLETED)
+      dump_logs(true);
+    else if (s == ERT_CMD_STATE_ERROR || s == ERT_CMD_STATE_ABORT ||
+             s == ERT_CMD_STATE_TIMEOUT)
+      dump_logs(false);
+
+    return s;
   }
 
   // return_code() - get kernel execution return code
@@ -3749,11 +3879,18 @@ class runlist_impl
   // ert_packets with payload interpreted as ert_cmd_chain_data
   using cmd_type = ert_packet;
   using execbuf_type = xrt_core::bo_cache::cmd_bo<cmd_type>;
-  xrt_core::bo_cache_t<execbuf_size> m_exec_buffer_cache;
+
+  // The chained commands are allocated from, and returned to, the device
+  // wide exec buffer cache.  They are shared with the kernel commands
+  // (runs) and outlive the runlist.  A chained command must fit in a
+  // cached exec buffer.
+  static_assert(execbuf_size <= xrt_core::bo_cache::bo_size,
+                "runlist chain command must fit in a cached exec buffer");
 
   enum class state { idle, closed, running, error };
   mutable state m_state = state::idle;
 
+  std::shared_ptr<device_type> m_device;
   xrt::hw_context m_hwctx;
   xrt_core::hw_queue m_hwqueue;
   std::vector<xrt::run> m_runlist;
@@ -3792,19 +3929,37 @@ class runlist_impl
     return unpack(*execbuf);
   }
 
-  // Execution buffers are cached and reused within this runlist
-  // This function creates or gets an execbuf from the cache
-  // and initializes the command in prep for add chained commands.
+  // Execution buffers are cached in the device wide exec buffer cache
+  // and reused by runs and runlists.  This function creates or gets an
+  // execbuf from the cache and initializes the command in prep for add
+  // chained commands.  A cached buffer may last have been used for a
+  // different kind of command, so the entire packet header is cleared.
   execbuf_type
   create_exec_buf()
   {
-    auto execbuf = m_exec_buffer_cache.alloc<cmd_type>();
+    auto execbuf = m_device->create_exec_buf<cmd_type>();
     auto pkt = execbuf.second;
+    pkt->header = 0;
     pkt->opcode = ERT_CMD_CHAIN;
     pkt->count = sizeof(ert_cmd_chain_data) / word_size;  // payload size in words
     auto chain_data = get_ert_cmd_chain_data(pkt);
     std::memset(chain_data, 0, sizeof(*chain_data));
     return execbuf;
+  }
+
+  // Return the chained commands to the device wide exec buffer cache.
+  // Pre: none of the submitted commands are still running.
+  void
+  release_cmds()
+  {
+    m_submitted_cmds.clear();   // points into m_cmds
+
+    // Exception safety, keep state clean before any exceptions
+    auto cmds = std::move(m_cmds);
+    m_cmds.clear();
+
+    for (auto& execbuf : cmds)
+      m_device->release_exec_buf(std::move(execbuf));
   }
 
   // The chained command execbufs are created as needed
@@ -3870,6 +4025,37 @@ class runlist_impl
 
     auto [cmd, pkt] = unpack(m_submitted_cmds.back());
     return m_hwqueue.wait(cmd, timeout);
+  }
+
+  // Wait for the submitted commands of a runlist that is destructed
+  // while running, so that the hardware is done with the commands
+  // before their resources are released or reused.  Return true if
+  // all commands completed.  Does not throw.
+  //
+  // The shim completes per command bookkeeping when it waits for a
+  // command, so wait for every submitted command and not only for the
+  // last one.  The latter are all done when the last has completed.
+  bool
+  wait_on_destruct() const noexcept
+  {
+    try {
+      // Infinite wait for last command
+      if (wait_last_cmd(0ms) == std::cv_status::timeout)
+        throw xrt_core::error("internal error: unexpected timeout in infinite wait");
+
+      // All commands have completed (error or not), if
+      // get_completed_state(..., 1ms) times out it would be an
+      // internal error, not because the hardware is hanging.
+      for (auto execbuf : m_submitted_cmds)
+        if (execbuf != m_submitted_cmds.back())
+          get_completed_state(execbuf, 1ms);
+
+      return true;
+    }
+    catch (const std::exception& ex) {
+      xrt_core::send_exception_message(std::string("wait for runlist in progress failed: ") + ex.what());
+      return false;
+    }
   }
 
   // Poll the last command for completion.  If the last submitted
@@ -4008,16 +4194,15 @@ class runlist_impl
 
 public:
   void
-  clear_runs() const
+  clear_runs() noexcept
   {
     for (auto& run : m_runlist)
       run.get_handle()->clear_runlist();
   }
 
 public:
-  explicit
-  runlist_impl(xrt::hw_context hwctx)
-    : m_exec_buffer_cache{hwctx.get_device().get_handle(), 128}
+  runlist_impl(std::shared_ptr<device_type> dev, xrt::hw_context hwctx)
+    : m_device{std::move(dev)}
     , m_hwctx{std::move(hwctx)}
     , m_hwqueue{m_hwctx}
   {}
@@ -4025,12 +4210,32 @@ public:
   virtual
   ~runlist_impl()
   {
-    // Make sure all run objects are severed from this list
+    // It is an error to destruct a runlist while its commands are still
+    // in progress, wait() must have been called first.  The error is
+    // reported, but is not fatal.  Wait for the commands to complete, so
+    // that the hardware is done with them before the chained commands
+    // are released to the cache.  If the commands are not done after
+    // the wait, the runs are severed from this list and the chained
+    // commands are not recycled, as the hardware may still be using
+    // them.  They are destructed along with the list.
+    if (m_state == state::running) {
+      xrt_core::send_exception_message("xrt::runlist destructed while commands are still in progress");
+
+      if (!wait_on_destruct()) {
+        clear_runs();
+        return;
+      }
+
+      // The hardware is done with the commands, release them as for
+      // a runlist that was waited on.
+      m_state = state::idle;
+    }
+
     try {
-      clear_runs();
+      reset();
     }
     catch (const std::exception& ex) {
-      xrt_core::send_exception_message("runlist clear_runs error: " + std::string(ex.what()));
+      xrt_core::send_exception_message("runlist destruction failed: " + std::string(ex.what()));
     }
   }
 
@@ -4175,13 +4380,17 @@ public:
                             "Please use wait() to ensure that all commands have completed "
                             "before calling reset().");
 
-    clear_runs();
-
-    m_runlist.clear();
-    m_bos.clear();
-    m_submitted_cmds.clear();
-    m_cmds.clear();
+    // There is a bit of a dance here to ensure that individual run
+    // commands are valid as long as runlist commands are alive.  The
+    // latter commands chain (reference) the former so the former must
+    // remain valid till the end.  The dance is to handle potential
+    // exception during release_cmds.
+    clear_runs();                     // noexcept, severs runs from this list
+    auto runs = std::move(m_runlist); // keep run objects alive until the chained
+    m_runlist.clear();                // commands are reset, they are destructed on exit
+    m_bos.clear();                    // noexcept
     m_state = state::idle;
+    release_cmds();                   // may throw
   }
 }; // class runlist_impl
 
@@ -4390,10 +4599,12 @@ get_mailbox_impl(const xrt::run& run)
 static std::shared_ptr<xrt::runlist_impl>
 alloc_runlist(const xrt::hw_context& hwctx)
 {
-  if (xrt_core::config::get_capture_frames())
-    return std::make_shared<xrt::runlist_impl_debug>(hwctx);
+  auto device = get_device(hwctx.get_device());
 
-  return std::make_shared<xrt::runlist_impl>(hwctx);
+  if (xrt_core::config::get_capture_frames())
+    return std::make_shared<xrt::runlist_impl_debug>(device, hwctx);
+
+  return std::make_shared<xrt::runlist_impl>(std::move(device), hwctx);
 }
 
 ////////////////////////////////////////////////////////////////
@@ -4662,6 +4873,12 @@ void
 set_dtrace_control_file(xrt::run_impl* run_impl, const std::string& path)
 {
   run_impl->set_dtrace_control_file(path);
+}
+
+void
+clear_dtrace_control_file(xrt::run_impl* run_impl)
+{
+  run_impl->clear_dtrace_control_file();
 }
 
 } // xrt_core::kernel_int
@@ -5167,7 +5384,16 @@ aie_error_message_v1(const ert_packet* epkt, const std::string& msg,
         << "\nnumber of uC reported = " << std::dec
         << ctx_health->aie4.num_uc;
 
-    for (uint32_t i = 0; i < ctx_health->aie4.num_uc; ++i) {
+    // clamp num_uc to entries that fit in the packet payload; fixed overhead
+    // is version+npu_gen+ctx_state+num_uc+ctx_error_type = 5 uint32_t words
+    constexpr uint32_t aie4_fixed_words = 5;
+    constexpr uint32_t uc_entry_words = sizeof(ert_uc_health_info) / sizeof(uint32_t);
+    const uint32_t max_uc = (epkt->count > aie4_fixed_words)
+      ? (epkt->count - aie4_fixed_words) / uc_entry_words
+      : 0;
+    const uint32_t num_uc = std::min(max_uc, ctx_health->aie4.num_uc);
+
+    for (uint32_t i = 0; i < num_uc; ++i) {
       oss << "\nuc_info[" << i << "]: "
           << "\nuc_idx=0x" << std::setw(indent8) << std::hex
           << ctx_health->aie4.uc_info[i].uc_idx
@@ -5196,7 +5422,7 @@ aie_error_message_v1(const ert_packet* epkt, const std::string& msg,
 
       // Decode the opcode at (uc_idx, page_idx, offset) directly from the ELF binary
       if (elf_impl_ptr) {
-        aiebu::AIEDebug dbg(elf_impl_ptr->get_elfio());
+        aiebu::AIEDebug dbg(elf_impl_ptr->get_aiebu_elf());
         auto info = dbg.get_opcode_information(
           kernel_instance,
           ctx_health->aie4.uc_info[i].uc_idx,
