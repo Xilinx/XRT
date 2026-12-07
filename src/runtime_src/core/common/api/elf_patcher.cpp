@@ -14,7 +14,7 @@ namespace xrt_core::elf_patcher {
 
 // Return the minimum number of bytes required past bd_data_ptr for a given symbol type.
 // Used to bounds-check the patch offset before any pointer arithmetic.
-static size_t
+size_t
 required_patch_bytes(symbol_type type)
 {
   switch (type) {
@@ -52,7 +52,7 @@ required_patch_bytes(symbol_type type)
 }
 
 // Get AIE DDR address offset
-inline static uint64_t
+uint64_t
 get_ddr_aie_addr_offset()
 {
   constexpr uint64_t ddr_aie_addr_offset = 0x80000000;

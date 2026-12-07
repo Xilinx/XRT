@@ -22,6 +22,7 @@
 #include "hw_context_int.h"
 #include "module_int.h"
 #include "elf_patcher.h"
+#include "elf_patch_validate.h"
 #include "core/common/debug.h"
 #include "core/common/dlfcn.h"
 #include "core/common/aiebu/src/cpp/dtrace/dtrace.h"
@@ -218,6 +219,11 @@ protected:
   // This is created during ELF parsing and shared across module_run instances
   const std::map<std::string, patcher_config>* m_patcher_configs = nullptr;
 
+#ifdef XRT_PATCH_VALIDATE
+  // Checks every symbol_patcher patch against aiebu::patch_context
+  xrt_core::elf_patcher::patch_validator m_patch_validator;
+#endif
+
   // Runtime patchers - each symbol_patcher references shared config + owns state
   // Created lazily on first patch for each argument
   std::map<std::string, symbol_patcher> m_patchers;
@@ -268,11 +274,15 @@ protected:
   bool
   patch_helper(xrt::bo& bo, uint64_t patch, xrt_core::elf_patcher::buf_type type,
                const std::string& arg_string, const std::string& index_string,
-               bool is_arg = true)
+               bool is_arg = true, [[maybe_unused]] std::string_view section_id = {})
   {
     // Check if patcher configs exist
-    if (!m_patcher_configs || m_patcher_configs->empty())
-        return false;
+    if (!m_patcher_configs || m_patcher_configs->empty()) {
+#ifdef XRT_PATCH_VALIDATE
+      m_patch_validator.check_miss(type, arg_string, index_string, section_id);
+#endif
+      return false;
+    }
 
     const auto key_string = xrt_core::elf_patcher::generate_key_string(arg_string, type);
 
@@ -284,8 +294,12 @@ protected:
       // Search using index
       const auto key_index_string = xrt_core::elf_patcher::generate_key_string(index_string, type);
       config_it = m_patcher_configs->find(key_index_string);
-      if (config_it == m_patcher_configs->end())
+      if (config_it == m_patcher_configs->end()) {
+#ifdef XRT_PATCH_VALIDATE
+        m_patch_validator.check_miss(type, arg_string, index_string, section_id);
+#endif
         return false;
+      }
       used_key = key_index_string;
     }
 
@@ -297,7 +311,15 @@ protected:
     }
 
     // Call patch - symbol_patcher owns its state internally
+#ifdef XRT_PATCH_VALIDATE
+    m_patch_validator.patch_and_compare(bo, type, arg_string, index_string, section_id,
+        config_it->second, patch, is_arg,
+        [&] {
+          patcher_it->second.patch_symbol(bo, patch, m_first_patch, is_arg);
+        });
+#else
     patcher_it->second.patch_symbol(bo, patch, m_first_patch, is_arg);
+#endif
 
     if (xrt_core::config::get_xrt_debug()) {
       if (not_found_use_argument_name) {
@@ -326,6 +348,9 @@ public:
     , m_hwctx(std::move(hw_context))
     , m_ctrl_code_id(id)
     , m_patcher_configs(m_elf_impl->get_patcher_configs(m_ctrl_code_id))
+#ifdef XRT_PATCH_VALIDATE
+    , m_patch_validator(m_elf_impl->get_aiebu_elf(), m_ctrl_code_id, m_patcher_configs)
+#endif
   {
     if (xrt_core::config::get_xrt_debug()) {
       m_debug_mode.debug_flags.dump_control_codes = xrt_core::config::get_feature_toggle("Debug.dump_control_codes");
@@ -1147,7 +1172,7 @@ public:
           xrt_core::elf_patcher::get_symbol_name_from_section_name(name);
 
       if (patch_helper(ctrlpktbo, value, type, argnm + sym_name,
-                       std::to_string(index) + sym_name))
+                       std::to_string(index) + sym_name, true, sym_name))
         m_patched_args.insert(
             xrt_core::elf_patcher::generate_key_string(argnm, type));
     }
