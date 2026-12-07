@@ -86,6 +86,16 @@ enum class symbol_type {
   pl_ddr_64 = 11                           // patching scheme for PL kernel wts_params block (words 8+9 hold 64-bit DDR address)
 };
 
+// Bytes a patch of the given symbol type touches, starting at the patch offset.
+// Throws for a symbol type with no write function.
+size_t
+required_patch_bytes(symbol_type type);
+
+// DDR offset the AIE address space adds for the schemas that need it; 0 on the
+// NPU3 emulation platform.
+uint64_t
+get_ddr_aie_addr_offset();
+
 // Patching system for control code
 //
 // The patching system uses a split design for thread-safety:
