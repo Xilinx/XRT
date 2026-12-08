@@ -52,8 +52,44 @@ class patch_validator
 {
   using configs_t = std::map<std::string, patcher_config>;
 
-  // Categories of failure that both implementations must agree on.
+  // Categories of patching failure that both implementations must agree on.
+  // `other` is everything else, notably a bo.sync() failure inside the legacy
+  // patch, which says nothing about whether the two patchers agree.
   enum class failure { none, bounds, alignment, other };
+
+  // A copy of a buffer whose address sits at the same offset within a 16-byte
+  // boundary as the original.  patch_context checks the alignment of the
+  // address it writes to, so the copy must not be better aligned than the
+  // buffer being validated.
+  class scratch_copy
+  {
+    static constexpr size_t alignment = 16;
+
+    std::vector<uint8_t> m_storage;
+    size_t m_lead;
+
+    static size_t
+    place(std::vector<uint8_t>& storage, const uint8_t* base, size_t size)
+    {
+      auto mask = alignment - 1;
+      auto lead = ((reinterpret_cast<uintptr_t>(base) & mask) + alignment -
+                   (reinterpret_cast<uintptr_t>(storage.data()) & mask)) & mask;
+      std::memcpy(storage.data() + lead, base, size);
+      return lead;
+    }
+
+  public:
+    scratch_copy(const uint8_t* base, size_t size)
+      : m_storage(size + alignment)
+      , m_lead(place(m_storage, base, size))
+    {}
+
+    uint8_t*
+    data()
+    {
+      return m_storage.data() + m_lead;
+    }
+  };
 
   aiebu::patch_context m_ctx;
   const configs_t* m_configs;
@@ -98,15 +134,21 @@ class patch_validator
     try {
       std::rethrow_exception(ep);
     }
-    catch (const xrt_core::error&) {
-      return failure::bounds;
-    }
     catch (const std::out_of_range&) {
       return failure::bounds;
     }
-    catch (const std::runtime_error& e) {
-      return std::string_view(e.what()).find("4 byte aligned") != std::string_view::npos
-          ? failure::alignment : failure::other;
+    catch (const std::exception& e) {
+      // symbol_patcher reports a bounds failure as an xrt_core::error and an
+      // alignment failure as a runtime_error; xrt_core::error is also what
+      // bo.sync() throws, so the message tells them apart.
+      std::string_view what = e.what();
+      if (what.find("ELF patch offset exceeds") != std::string_view::npos)
+        return failure::bounds;
+
+      if (what.find("4 byte aligned") != std::string_view::npos)
+        return failure::alignment;
+
+      return failure::other;
     }
     catch (...) {
       return failure::other;
@@ -142,7 +184,12 @@ class patch_validator
 
 public:
   patch_validator(const aiebu::elf& elf, uint32_t grp_idx, const configs_t* configs)
-    : m_ctx(elf, grp_idx, get_ddr_aie_addr_offset())
+    : patch_validator(aiebu::patch_context(elf, grp_idx, get_ddr_aie_addr_offset()), grp_idx, configs)
+  {}
+
+  // Takes a ready-made context; lets tests validate against a hand-built table.
+  patch_validator(aiebu::patch_context ctx, uint32_t grp_idx, const configs_t* configs)
+    : m_ctx(std::move(ctx))
     , m_configs(configs)
   {
     auto expected = m_configs ? m_configs->size() : 0;
@@ -187,7 +234,7 @@ public:
     if (!id)
       throw std::runtime_error(where + "symbol_patcher resolved an argument patch_context did not");
 
-    std::vector<uint8_t> scratch(base, base + size);
+    scratch_copy scratch(base, size);
 
     std::exception_ptr old_ex;
     try {
@@ -206,13 +253,23 @@ public:
       new_ex = std::current_exception();
     }
 
-    if (classify(old_ex) != classify(new_ex))
+    // A failure that is not a patching failure (a bo.sync() error, say) is not
+    // something patch_context can be compared against; report it unchanged.
+    auto old_failure = classify(old_ex);
+    if (old_failure == failure::other)
+      std::rethrow_exception(old_ex);
+
+    if (old_failure != classify(new_ex))
       throw std::runtime_error(where + "symbol_patcher and patch_context failed differently");
 
+    // Both failed the same way.  The bytes are deliberately not compared: when
+    // a later site is out of bounds symbol_patcher has already written the
+    // earlier sites, while patch_context checks every site first and writes
+    // none.  That all-or-nothing behaviour is an intended difference.
     if (old_ex)
-      std::rethrow_exception(old_ex);  // both failed the same way; nothing to compare
+      std::rethrow_exception(old_ex);
 
-    compare_bytes(where, base, scratch, size);
+    compare_bytes(where, base, scratch.data(), size);
     compare_ranges(where, cfg, result);
 
     xrt_core::message::send(xrt_core::message::severity_level::debug, "patch validate", where);
@@ -221,9 +278,9 @@ public:
 private:
   static void
   compare_bytes(const std::string& where, const uint8_t* base,
-                const std::vector<uint8_t>& scratch, size_t size)
+                const uint8_t* scratch, size_t size)
   {
-    if (std::memcmp(base, scratch.data(), size) == 0)
+    if (std::memcmp(base, scratch, size) == 0)
       return;
 
     size_t at = 0;
