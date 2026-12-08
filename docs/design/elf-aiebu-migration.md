@@ -1477,21 +1477,6 @@ Additional required cases beyond the byte-identity check:
     tooling can produce one, assert the fallback per-site check (not just the
     O(1) aggregate path) rejects correctly.
 
-- **Completion check is O(1), not a scan** (Gen2+): construct a group with a
-  large number of relocation ids; re-patch a *single* already-completed
-  argument on a later submission and assert `sync_if_dirty()`'s completion
-  check does not scan the full id set — instrument or benchmark
-  `mark_patched()`/the completion comparison directly, not just correctness.
-  Also assert re-patching an already-completed id does **not** increment
-  `m_patched_count` a second time (the false→true transition guard).  Include
-  a **sparse run** (only a few of many ids ever touched before the group
-  naturally fails completion) to confirm the counter, not a full scan, is
-  what's compared.
-
-- **Gen2 allocates no completion state**: construct a Gen2 `module_run` and
-  assert no `std::vector<bool>` completion/pending storage is allocated for
-  it at all — Gen2 has no completion check and should pay nothing for one.
-
 - **Repeated updates (BD restore)**: call `patch()` twice with different `addr`
   values for an `is_arg = true` id; assert the buffer after the second call
   is identical to what a first-call with the second `addr` alone would produce.
@@ -1507,25 +1492,14 @@ Additional required cases beyond the byte-identity check:
   ctrl-code) ELF and a grouped (multi ctrl-code) ELF to cover both
   `no_ctrl_code_id` and indexed `grp_idx` paths.
 
-- **Find-before-map ordering** (Gen2+): construct a group with N ctrlpkt
-  sections where a given argument resolves in exactly one of them.  Assert
-  `find()` is called against all N candidates but `bo.map()`/`patch()` is
-  only reached for the one that resolves — instrument or mock `xrt::bo::map`
-  to count calls, and assert the count equals 1, not N, for that argument.
-  This is the regression test for the map-before-lookup ordering problem the
-  single-call `patch(buf, ...)` design had.
-
 - **Multiple control-packet BOs in the same group** (Gen2+): a single group
   that contains two ctrlpkt sections (`_a` and `_b`) where the same argument
   appears in both.  Verify: both buffers are modified; `find(argnm, index,
   ctrlpkt, section_id)` returns a **distinct `reloc_id`** for `section_id ==
-  "_a"` vs. `section_id == "_b"` (the two cached, pre-resolved section ids
-  from `create_ctrlpkt_bufs()` — not recomputed composite strings);
-  `expected_patch_count()` returns 2 for this group; `mark_patched()` on both
-  ids brings `m_patched_count` to 2.  This case currently collapses into one
-  `m_patched_args` entry in the existing code (stripping `sym_name` before
-  insert) and would fail the completion check — the new API must resolve
-  them to separate ids so XRT can track both.
+  "_a"` vs. `section_id == "_b"` (the two pre-resolved section ids, not
+  recomputed composite strings); `expected_patch_count()` returns 2 for this
+  group.  The completion-tracking half of this case is a Step 2.1c test (see
+  below).
 
 - **Raw path** (`patch_raw()`): cover at minimum one schema per bias-applies /
   bias-exempt group.  Test at the **XRT wrapper** level (`module_int::patch()`),
@@ -1539,13 +1513,10 @@ Additional required cases beyond the byte-identity check:
   - `patch_raw()` itself returns `std::nullopt` for a missing argument and
     does NOT throw — verify this at the AIEBU unit test level.
 
-- **Sync-failure recovery** (validate both failure modes):
-  - New id, sync fails mid-range: verify `m_needs_full_resync` is set,
-    next `sync_if_dirty()` does full upload before the completion check,
-    and the id is counted after recovery.
-  - Previously-completed id, sync fails on re-patch: verify submission is
-    blocked (full resync runs) even though the id was already marked
-    patched from a prior run.
+Cases that exercise XRT's new completion, resync and lookup-ordering code are
+**not** 2.1b tests: that code does not exist until 2.1c, so 2.1b leaves it
+unchanged and has nothing to verify there.  They are listed under Step 2.1c
+below.
 
 This step is **not optional** — `elf_patcher.cpp`'s own comment notes that an
 unhandled schema causes "silent failure and potential memory corruption".  The
@@ -1627,6 +1598,47 @@ Remove `symbol_patcher` calls from `xrt_module.cpp`.  Remove `m_arg2patcher`,
 patching state.  `m_patched_args`/`m_pending_keys` are replaced by the
 `std::vector<bool>` completion/pending tracking described above, sized from
 `patch_context::expected_patch_count()` — also owned by XRT, not AIEBU.
+
+**Step 2.1c required tests** — these cover the bookkeeping that 2.1c replaces, and
+must pass before the Step 2.1c gate:
+
+- **Completion check is O(1), not a scan** (Gen2+): construct a group with a
+  large number of relocation ids; re-patch a *single* already-completed
+  argument on a later submission and assert `sync_if_dirty()`'s completion
+  check does not scan the full id set — instrument or benchmark
+  `mark_patched()`/the completion comparison directly, not just correctness.
+  Also assert re-patching an already-completed id does **not** increment
+  `m_patched_count` a second time (the false→true transition guard).  Include
+  a **sparse run** (only a few of many ids ever touched before the group
+  naturally fails completion) to confirm the counter, not a full scan, is
+  what's compared.
+
+- **Gen2 allocates no completion state**: construct a Gen2 `module_run` and
+  assert no `std::vector<bool>` completion/pending storage is allocated for
+  it at all — Gen2 has no completion check and should pay nothing for one.
+
+- **Find-before-map ordering** (Gen2+): construct a group with N ctrlpkt
+  sections where a given argument resolves in exactly one of them.  Assert
+  `find()` is called against all N candidates but `bo.map()`/`patch()` is
+  only reached for the one that resolves — instrument or mock `xrt::bo::map`
+  to count calls, and assert the count equals 1, not N, for that argument.
+  This is the regression test for the map-before-lookup ordering problem the
+  single-call `patch(buf, ...)` design had.
+
+- **Multiple control-packet BOs in the same group, completion** (Gen2+): with
+  two ctrlpkt sections (`_a` and `_b`) carrying the same argument,
+  `mark_patched()` on both ids brings `m_patched_count` to 2.  Today's code
+  collapses them into one `m_patched_args` entry (it strips `sym_name` before
+  inserting) and would fail the completion check; the new tracking must count
+  them separately.
+
+- **Sync-failure recovery** (validate both failure modes):
+  - New id, sync fails mid-range: verify `m_needs_full_resync` is set,
+    next `sync_if_dirty()` does full upload before the completion check,
+    and the id is counted after recovery.
+  - Previously-completed id, sync fails on re-patch: verify submission is
+    blocked (full resync runs) even though the id was already marked
+    patched from a prior run.
 
 **Step 2.1d — Delete `elf_patcher.h` and `elf_patcher.cpp`** from XRT.
 
