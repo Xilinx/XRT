@@ -156,87 +156,15 @@ jobs:
           build-cmd: "build22.bat -opt -hip"
           vs-version: "2022"
 
-  apu-package-build:
-    runs-on: apu
-    steps:
-      - name: Mint GHE token for actions-int
-        id: ghe-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.GHE_XRT_APP_ID }}
-          private-key: ${{ secrets.GHE_XRT_APP_PRIVATE_KEY }}
-          github-api-url: ${{ secrets.GHE_API_URL }}
-          owner: actions-int
-          permission-contents: read
-
-      - name: Set env variables    
-        run: |    
-          echo "Setting environment variables..."      
-          # echo "XRT_VERSION_PATCH=${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV
-          echo "XRT_VERSION_PATCH=$(($GITHUB_RUN_NUMBER))" >> $GITHUB_ENV    
-          echo "PATH=/usr/bin:$PATH" >> $GITHUB_ENV 
-
-      - name: Set env variables    
-        run: |    
-          echo "Setting environment variables..."      
-          # echo "XRT_VERSION_PATCH=${GITHUB_RUN_NUMBER}" >> $GITHUB_ENV
-          echo "XRT_VERSION_PATCH=$(($GITHUB_RUN_NUMBER))" >> $GITHUB_ENV        
-          echo "PATH=/usr/bin:$PATH" >> $GITHUB_ENV     
-    
-      - name: Checkout PR   
-        uses: actions/checkout@v3 
-        with: 
-          fetch-depth: 0
-          path: ${{ github.workspace }}/${{ env.XRT_VERSION_PATCH }}  
-          submodules: recursive  
-
-      - name: Checkout private repository      
-        uses: actions/checkout@v3   
-        with:      
-          repository: actions-int/composite-workflows      
-          token: ${{ steps.ghe-token.outputs.token }}
-          github-server-url: ${{ secrets.SERVER_URL }}       
-          path: composite-workflows  
-          ref: main
-       
-      # Read-only token for github.com/AMD-AECG-SSW-PUBLIC, where the internal
-      # PetaLinux mirrors redirect github.com/Xilinx fetches. bitbake only needs
-      # it when sstate and the download mirrors miss.
-      - name: Mint EMU fetch token
-        id: emu-token
-        uses: actions/create-github-app-token@v1
-        with:
-          app-id: ${{ secrets.EMU_FETCH_APP_ID }}
-          private-key: ${{ secrets.EMU_FETCH_APP_PRIVATE_KEY }}
-          owner: AMD-AECG-SSW-PUBLIC
-          permission-contents: read
-
-      - name: Apu package build for XRT     
-        uses: ./composite-workflows/apu-package
-        with:     
-          pipeline: ${{ env.PIPELINE }}   
-          workspace: ${{ github.workspace }}  
-          buildNumber: ${{ env.XRT_VERSION_PATCH }}    
-          apuPackage: 'True' 
-          release: ${{ env.RELEASE }}  
-          accessToken: ${{ steps.ghe-token.outputs.token }}
-          github-server-url: ${{ secrets.SERVER_URL }}
-          appConfig: ${{ secrets.APP_CONFIG }} 
-          appConfig1: ${{ secrets.APP_CONFIG1 }} 
-          appConfig2: ${{ secrets.APP_CONFIG2 }} 
-          appConfig3: ${{ secrets.APP_CONFIG3 }} 
-          emuToken: ${{ steps.emu-token.outputs.token }}
-
   # Yocto EDF edge builds (APRO-8628): XRT + zocl rpms for gen1 (vck190, vek280, vrk160)
-  # and gen2 (vek385), released under packages/edge_yocto_<aarch>/. Non-blocking:
-  # package-download waits for them but only requires build, apu-package-build and windows-build.
-  # One at a time: a build needs ~46 GB (rm_work) and the apu hosts have ~93 GB free.
+  # and gen2 (vek385), released under packages/edge_yocto_<aarch>/. They replace the
+  # PetaLinux apu-package-build. Non-blocking: package-download waits for them but only
+  # requires build and windows-build. gen1 and gen2 run in parallel (~29 GB, ~20 min each).
   edge-yocto-build:
     runs-on: apu
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         aarch: [gen1, gen2]
     steps:
@@ -317,9 +245,9 @@ jobs:
           emuProductToken: ${{ steps.emu-product-token.outputs.token }}
 
   package-download:    
-    needs: [build, apu-package-build, windows-build, edge-yocto-build]
-    # Same gating as before: edge-yocto-build is waited for, but its result is not required
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.apu-package-build.result == 'success' && needs.windows-build.result == 'success' }}
+    needs: [build, windows-build, edge-yocto-build]
+    # edge-yocto-build is waited for, but its result is not required
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.windows-build.result == 'success' }}
     runs-on: [self-hosted, Ubuntu-22.04]    
     steps:
       - name: Mint GHE token for actions-int
