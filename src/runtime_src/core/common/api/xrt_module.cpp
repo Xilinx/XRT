@@ -1019,7 +1019,7 @@ class module_run_aie_gen2_plus : public module_run
       if (scratchpad_mem) {
         type = xrt_core::elf_patcher::buf_type::ctrlpkt;
         auto symbol = std::string{Scratch_Pad_Mem_Symbol} + sym_name;
-        if (patch_helper(ctrlpktbo, scratchpad_mem.address(), type, symbol, {}, false))
+        if (patch_helper(ctrlpktbo, scratchpad_mem.address(), type, symbol, {}, false, sym_name))
           m_patched_args.insert(xrt_core::elf_patcher::generate_key_string(symbol, type));
       }
 
