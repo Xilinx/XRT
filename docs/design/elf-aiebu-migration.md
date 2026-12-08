@@ -1313,7 +1313,7 @@ The patch writes themselves are a handful of 32-bit word stores per argument.
 | `elf_impl::m_arg2patcher` | `map<ctrl_code_id, map<key, patcher_config>>` — lives for ELF lifetime | **Eliminated.** AIEBU's ELF-lifetime patch table replaces it. |
 | `aiebu::elf_reader::m_patch_points` | Freed after `create_arg2patcher()` in Phase 1 | Never allocated — AIEBU builds its permanent indexed table at ELF parse time |
 | Resolved key string | `std::string`, stored as `m_arg2patcher`'s inner map key (`xrt_elf.cpp:113-126`), for the ELF's whole lifetime | **Eliminated, not relocated.**  Lookup still consumes an `(arg_name, arg_index[, section_id])` view/value the caller already has (cheaper than today's concatenated string, not just equal cost), but nothing stores a resolved key — `reloc_id` is a 4-byte integer assigned once, with no backing string. |
-| Name/index-to-id lookup table | `m_arg2patcher`'s inner `map<string, patcher_config>`, same purpose | AIEBU's internal table that `find()` queries — same order of magnitude as what it replaces, but **not yet measured**; count it explicitly in the Step 2.1b memory pass, don't assume parity from this description alone. |
+| Name/index-to-id lookup table | `m_arg2patcher`'s inner `map<string, patcher_config>`, same purpose | AIEBU's internal table that `find()` queries — same order of magnitude as what it replaces, but **not yet measured**; count it explicitly in the Step 2.1b memory measurement, don't assume parity from this description alone. |
 | Per-key sync-range list | Not stored — recomputed from `patcher_config` and synced immediately inside `patch_symbol()` | **Not stored here either** — `patch_range_view` computes the same values from the id's existing site records (offset, schema, mask) at iteration time.  No new persistent bytes. |
 | Per-id max-end-offset + alignment residue | Not stored — bounds/alignment checked per site, interleaved with the write | One `uint64_t` + one small alignment-residue value per id, computed once at parse time.  The one genuinely new, small, fixed-size addition to the permanent table. |
 | `module_run::m_patchers` | `map<key, symbol_patcher>` per run, lazily grown | Equivalent per-id state inside the single shared `patch_context` — same lazy-growth pattern, skipped entirely for `is_arg == false` ids |
@@ -1333,8 +1333,8 @@ is AIEBU's own name/index-to-id lookup table — it should be the same order
 of magnitude as what it replaces, but that's an expectation, not something
 this description proves.  This reads as a net reduction rather than "flat or
 reduced" — but it is still a design-level estimate, not a measurement; see
-the performance-parity gate in Step 2.1b below for how this gets confirmed
-before cutover.
+the Step 2.1b baseline and Step 2.1c gate below for how this gets confirmed
+before the old patcher is deleted.
 
 #### Migration path
 
@@ -1402,6 +1402,17 @@ hardening/documentation work, not blockers for Step 2.1b:
 XRT calls both the old `symbol_patcher` path and the new `patch_context` path,
 asserting byte-identical output at each patch location.  Gate behind a
 `#ifdef XRT_PATCH_VALIDATE` build flag with zero release overhead.
+
+**Status:** implemented (`xrt::module: add dual-write patch validation`).  Run
+with `-DXRT_PATCH_VALIDATE=ON` against all available tests on Strix (STX)
+and Medusa (MDS) hardware: no mismatches or errors reported, so functional
+equivalence holds for everything those tests exercise.  What remains
+unproven is anything they do not exercise.  Before relying on "no errors" as
+the whole answer, confirm which schemas, buffer types and ctrlpkt layouts the
+runs actually hit (the real-ELF fixtures available to AIEBU cover only
+`shim_dma_base_addr` and `shim_dma_aie4_base_addr`; the validator does not yet
+report coverage).  Any schema or multi-section ctrlpkt case those tests miss
+still needs a targeted fixture or a hardware test that produces it.
 
 Each validation point must operate on **independent buffer copies**.  The old
 `symbol_patcher` path modifies the buffer in place; if both paths run on the
@@ -1541,64 +1552,73 @@ unhandled schema causes "silent failure and potential memory corruption".  The
 cost of skipping validation is a silently wrong device write; the cost of the
 validation step is negligible.
 
-**Step 2.1b (performance) — Performance-parity gate** (mandatory before 2.1c).  
-Functional equivalence (above) is necessary but not sufficient for a strict
-no-regression bar.
+**Step 2.1b (performance) — Capture a baseline and measure the new code in
+isolation** (before 2.1c).  
+
+*Why this step is not an old-vs-new comparison.*  The dual-write build above
+runs **both** patch paths and also copies and compares every buffer, so it is
+slower than either path alone by design: any timing taken in an
+`XRT_PATCH_VALIDATE` build says nothing about performance.  And until Step
+2.1c there is no build in which XRT uses `patch_context` by itself, so XRT
+cannot yet be timed end to end with the new path.  What 2.1b can do is:
+
+1. **Capture the baseline** of today's path, from a normal Release build
+   (the flag is off by default, so this build behaves as it did before 2.1b).
+2. **Measure the new code in isolation**, without a device.
+3. **Agree the pass/fail thresholds in writing**, before any 2.1c number
+   exists.
+
+The old-vs-new comparison on real hardware happens at the Step 2.1c gate below.
 
 **Pass/fail must be defined before any number is collected, not after.**  For
 each metric below, write down in advance: the comparison (old vs. new,
 same build/hardware/input), the threshold a regression has to exceed to
-block cutover (not "any difference" — measurement noise is real; e.g. "new
+block the change (not "any difference" — measurement noise is real; e.g. "new
 must be within 5% of old, or strictly better" is a defensible starting
 point, adjust per metric), and how an inconclusive run is handled (re-run N
 times, not wave it through).  A metric with no pre-agreed threshold is not a
 gate, it's a number nobody can act on.
 
-**Build isolation**: compare an **old-only** release build and a **new-only**
-release build — two separate binaries, not one binary with both paths
-compiled in and dual-write validation merely disabled at runtime.  Even
-disabled, the dual-path code's presence (larger binary, extra branches,
-icache pressure) can skew a measurement that's supposed to represent what
-either path costs alone after cutover.
+*What to record, and when it can be measured:*
 
-Measure, for both builds:
+| Metric | How | At 2.1b | At 2.1c gate |
+|---|---|---|---|
+| End-to-end submission latency (median and p95) | Release build, real ELF on hardware, fixed repetition count after warm-up | **Baseline only** (old path) | Compare to baseline |
+| First-patch and repeated-patch latency per argument | Same runs, timed around `patch_helper()` | **Baseline only** | Compare to baseline |
+| `find()` miss count per submission, and latency of one miss | Count and time lookups that return "not found"; Gen2+ multi-ctrlpkt loops produce most misses | **Baseline only** | Count must equal baseline; latency compared |
+| `bo.map()` and `bo.sync()` call counts and total synced bytes per submission | Exact counts from a temporary, uncommitted counter around the calls | **Baseline only** | Must not exceed baseline |
+| Lookup and write cost of the new code alone | Headless micro-benchmark: for every key of a real ELF, time old (`symbol_patcher::patch_symbol_raw` plus key building and map lookup) against new (`patch_context::find` + `patch`) on a plain buffer | **Yes** — both sides run now, no device | Not repeated |
+| Retained memory: table vs `m_arg2patcher` | Build both from the same ELF's patch points under a counting allocator and compare exact byte totals (deterministic, no statistics needed) | **Yes** | Not repeated |
+| ELF load time and peak heap | Time and heap high-water mark around `xrt::elf` construction | **Baseline only** | Compare to baseline |
+| Completion-check cost on a single-argument update inside a large group (Gen2+) | Only meaningful once the O(1) counter exists | Not possible | Compare to baseline |
 
-- ELF load time and peak heap during load.
-- Retained bytes per `aiebu::elf` (replacing `m_arg2patcher`/`m_patch_points`,
-  including the name/index-to-id lookup table) and per `module_run`
-  (`patch_context` + completion tracking, zero for Gen2), against the
-  structures they replace, for a representative ELF.  Compare **exact
-  totals** (e.g. via an instrumented allocator or `malloc_usable_size`-style
-  accounting) where instrumentation permits — these are deterministic
-  quantities, not something that needs statistical treatment.
-- First-patch and repeated-patch latency per argument, with a stated
-  repetition count and warm-up policy; report a distribution (e.g.
-  median + p95), not a single sample.
-- Lookup misses: **count** of `find()`/`patch_helper()` calls that return
-  "not found" per submission (should match today's miss count exactly on
-  Gen2+'s multi-ctrlpkt-BO loop) **and** the **latency** of a miss itself —
-  a miss that is individually slower, even at the same count, still costs
-  more in aggregate.
-- `bo.map()` call count per submission (must not exceed today's count, which
-  maps only after a lookup hit).  Exact count, not sampled.
-- `bo.sync()` call count and total synced bytes per submission (confirms the
-  sync-granularity claim in the performance table above).  Exact counts.
-- Completion-check cost (Gen2+ only) on a **single-argument update inside a
-  large group** — the scenario where an O(1) counter differs from an
-  O(group size) scan.  A per-submission scan that is accidentally still
-  proportional to group size would show up here first.
-- End-to-end submission latency, same repetition/distribution treatment as
-  patch latency above.
+*How to take the baseline.*  Use one machine and one Release build with
+`XRT_PATCH_VALIDATE` left off.  Record the XRT and AIEBU commit ids, the
+compiler and build type, and the CPU frequency policy next to the numbers.
+Run each ELF in the matrix below with a stated warm-up and repetition count
+and keep the raw samples, not just the summary.  Do not rebuild with a
+different compiler or flags between the baseline and the 2.1c gate: the
+comparison is only valid on the same build configuration.
 
-Run this matrix across: a small ELF (few arguments, one ctrl-code), a
-relocation-heavy ELF (many arguments, many sites per argument), a grouped
-ELF with multiple ctrlpkt BOs per group, a **sparse run** (touches a small
-fraction of a large group's arguments, to the extent the completion
-semantics allow), a **single-argument re-patch inside a large group** across
-repeated submissions, and a scenario with several `module_run`s sharing one
-`aiebu::elf`.  If any metric regresses past its pre-agreed threshold, that is
-a cutover blocker, not a note for later — update "Phase 2 exit criteria"
-below accordingly once a baseline is captured.
+*Matrix* (used for every row above that needs an ELF): a small ELF (few
+arguments, one ctrl-code), a relocation-heavy ELF (many arguments, many sites
+per argument), a grouped ELF with multiple ctrlpkt BOs per group, a **sparse
+run** (touches a small fraction of a large group's arguments, to the extent
+the completion semantics allow), a **single-argument re-patch inside a large
+group** across repeated submissions, and several `module_run`s sharing one
+`aiebu::elf`.
+
+**Step 2.1c gate (before 2.1d) — Old-vs-new on hardware.**  After the cutover
+in 2.1c, build Release with the same compiler and flags as the baseline, run
+the same matrix on the same machine, and compare every "Compare to baseline"
+row against its pre-agreed threshold.  Compare two separate builds — the
+baseline build and the cutover build — not one binary with both paths
+compiled in, because the dual-path code's presence (larger binary, extra
+branches, icache pressure) can skew a measurement meant to show what the new
+path costs alone.  The old code is still in the tree until 2.1d, so a
+regression is handled by reverting the single cutover commit, not by
+repairing a half-deleted patcher.  If any metric regresses past its
+threshold that is a blocker for 2.1d, not a note for later.
 
 **Step 2.1c — Switch XRT to `patch_context` exclusively**.
 Remove `symbol_patcher` calls from `xrt_module.cpp`.  Remove `m_arg2patcher`,
@@ -1651,15 +1671,15 @@ Phase 2 is complete when:
 - `module_int.h` shim entry points call `patch_context`, not `elf_patcher`.
 - `xrt::elf::platform` value parity is enforced by `static_assert` in `elf_int.h`.
 - All existing module and shim tests pass on AIE2, AIE2PS, and AIE4.
-- The Step 2.1b performance-parity gate has run — two separate old-only /
-  new-only release builds, pre-agreed pass/fail thresholds per metric,
-  against the small/relocation-heavy/multi-ctrlpkt/sparse-run/single-
-  argument-in-large-group/multi-run-per-ELF matrix — and no metric
-  (ELF load time/peak heap, retained bytes per ELF and per run, first-patch
-  and repeated-patch latency, `find()` miss count *and* miss latency,
-  `bo.map()`/`bo.sync()` call counts and synced bytes, Gen2+ completion-check
-  cost, end-to-end submission latency) regressed past its threshold.  This is
-  a functional-test-pass **plus** a measured-parity gate, not either alone.
+- The Step 2.1b baseline was captured and the Step 2.1c gate has run — the
+  baseline build and the cutover build, same compiler, flags and machine,
+  pre-agreed thresholds, against the small / relocation-heavy / multi-ctrlpkt /
+  sparse-run / single-argument-in-large-group / multi-run-per-ELF matrix — and
+  no metric (submission and per-argument patch latency, `find()` miss count and
+  miss latency, `bo.map()` / `bo.sync()` counts and synced bytes, ELF load time
+  and heap, retained memory, Gen2+ completion-check cost) regressed past its
+  threshold.  This is a functional-test pass **plus** a measured-parity gate,
+  not either alone.
 
 ### 2.2 — Buffer assembly migration (requires separate design)
 
