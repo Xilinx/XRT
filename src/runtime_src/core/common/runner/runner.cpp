@@ -13,6 +13,7 @@
 #include "detail/module_cache.h"
 #include "detail/streambuf.h"
 
+#include "core/common/config_reader.h"
 #include "core/common/debug.h"
 #include "core/common/dlfcn.h"
 #include "core/common/error.h"
@@ -1156,10 +1157,13 @@ public:
       }
 
       void
-      set_dtrace(const std::string& path)
+      set_dtrace(const std::string& path, bool json_format)
       {
-        if (std::holds_alternative<xrt::run>(m_run))
-          std::get<xrt::run>(m_run).set_dtrace_control_file(path);
+        if (!std::holds_alternative<xrt::run>(m_run))
+          return;
+
+        auto& run = std::get<xrt::run>(m_run);
+        xrt_core::kernel_int::set_dtrace_control_file(run, path, json_format);
       }
     }; // class recipe::execution::run
 
@@ -1440,11 +1444,11 @@ public:
     }
 
     void
-    set_dtrace(const std::string& name, const std::string& path)
+    set_dtrace(const std::string& name, const std::string& path, bool json_format)
     {
       for (auto& run : m_runs)
         if (run.get_name() == name)
-          run.set_dtrace(path);
+          run.set_dtrace(path, json_format);
     }
 
     // execute_runlist() - execute a runlist synchronously
@@ -2022,25 +2026,50 @@ class profile
   //
   // "dtrace": [
   //   { "name": "run0", "file": "run0.ct" },
-  //   { "name": "run1", "file": "run1.ct" }
+  //   { "name": "run1", "file": "run1.ct", "format": "json" }
   // ]
   //
   // Each element binds a dtrace control script to the recipe run
   // identified by "name".  The "file" is resolved through the
   // artifacts repository, consistent with buffer binding files.
+  // The optional "format" ("python" or "json") overrides
+  // Debug.dtrace_output_json_format for that run.
   class dtrace
   {
     using name_t = std::string;
     using path_t = std::filesystem::path;
-    std::map<name_t, path_t> m_scripts;  // run name → resolved script path
 
-    static std::map<name_t, path_t>
+    struct script
+    {
+      path_t path;
+      bool json_format;
+    };
+    std::map<name_t, script> m_scripts;  // run name → script binding
+
+    static bool
+    init_format(const json& node)
+    {
+      if (!node.contains("format"))
+        return xrt_core::config::get_dtrace_output_json_format();
+
+      auto format = node.at("format").get<std::string>();
+      if (format == "json")
+        return true;
+
+      if (format == "python")
+        return false;
+
+      throw profile_error("bad dtrace format '" + format + "', must be 'python' or 'json'");
+    }
+
+    static std::map<name_t, script>
     init_scripts(const json& j, const xartifacts::repo& repo)
     {
-      std::map<name_t, path_t> scripts;
+      std::map<name_t, script> scripts;
       for (const auto& node : j)
         scripts.emplace(node.at("name").get<std::string>(),
-                        repo.get_path(node.at("file").get<std::string>()));
+                        script{repo.get_path(node.at("file").get<std::string>()),
+                               init_format(node)});
       return scripts;
     }
 
@@ -2054,8 +2083,8 @@ class profile
     void
     apply(recipe::execution& re) const
     {
-      for (const auto& [name, path] : m_scripts)
-        re.set_dtrace(name, path.string());
+      for (const auto& [name, s] : m_scripts)
+        re.set_dtrace(name, s.path.string(), s.json_format);
     }
   }; // class profile::dtrace
 

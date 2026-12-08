@@ -255,7 +255,7 @@ script file to the recipe run identified by `"name"`.
 ```
   "dtrace": [
     { "name": "run0", "file": "run0.ct" },
-    { "name": "run1", "file": "run1.ct" }
+    { "name": "run1", "file": "run1.ct", "format": "json" }
   ],
 ```
 
@@ -263,6 +263,11 @@ script file to the recipe run identified by `"name"`.
   `recipe.execution.runs[].name` field.
 - `file` is the path to the dtrace control script, resolved through the
   artifacts repository in the same way as buffer initialization files.
+- `format` is optional and selects the dump format, `"python"` or
+  `"json"`.  When present it overrides `Debug.dtrace_output_json_format`
+  for that run; when absent the `xrt.ini` setting applies.  Because it
+  does not depend on `xrt.ini`, it also works for elevated processes,
+  which ignore `xrt.ini` in the current directory.
 
 The script is applied by calling `xrt::run::set_dtrace_control_file()` before
 the first execution of the recipe.  Scripts are also applied to any cloned

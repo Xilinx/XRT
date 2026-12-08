@@ -97,10 +97,11 @@ dump_dtrace_buffer(const xrt::module& module, const std::string& postfix);
 
 // Set dtrace control file for this run's module (run-level overrides config).
 // Reinitializes dtrace with the given path; empty path means use config.
+// json_format selects the output format (true: JSON, false: Python).
 // No-op for module types that do not support dtrace.
 XRT_CORE_COMMON_EXPORT
 void
-set_dtrace_control_file(const xrt::module& module, const std::string& path);
+set_dtrace_control_file(const xrt::module& module, const std::string& path, bool json_format);
 
 // Turn dtrace off for this run's module. Distinct from passing an empty path
 // to set_dtrace_control_file, which falls back to the config file path.
