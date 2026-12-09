@@ -303,6 +303,8 @@ jobs:
         with:
           aarch: ${{ matrix.aarch }}
           edfMirror: ${{ steps.edf.outputs.dir }}
+          # TA of this workflow's release; follows RELEASE when the file is copied for a new release
+          taSettings: /proj/xbuilds/${{ env.RELEASE }}_daily_latest/installs/lin64/${{ env.RELEASE }}/Vitis/settings64.sh
           pipeline: ${{ env.PIPELINE }}
           workspace: ${{ github.workspace }}
           buildNumber: ${{ env.XRT_VERSION_PATCH }}
