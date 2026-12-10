@@ -29,12 +29,3 @@ target_include_directories(core_common_api_library_objects
   ${XRT_SOURCE_DIR}/runtime_src
   ${XRT_SOURCE_DIR}/runtime_src/core/common/elf
   )
-
-# Repeat every symbol_patcher patch with aiebu::patch_context on a scratch copy
-# of the buffer and throw on any difference.  For validating the move of
-# patching to AIEBU; leave off in production builds.
-option(XRT_PATCH_VALIDATE "Cross-check ELF patching against aiebu::patch_context" OFF)
-if (XRT_PATCH_VALIDATE)
-  message("-- XRT_PATCH_VALIDATE is ON")
-  target_compile_definitions(core_common_api_library_objects PRIVATE XRT_PATCH_VALIDATE)
-endif()

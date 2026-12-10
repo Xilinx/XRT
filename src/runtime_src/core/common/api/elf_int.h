@@ -55,18 +55,6 @@ protected:
   // Final kernel objects
   std::vector<elf::kernel> m_kernels;
 
-  /* Patcher related types and data - common between all platforms */
-  // Aliases for patcher types
-  using patcher_config = xrt_core::elf_patcher::patcher_config;
-  using patch_config = xrt_core::elf_patcher::patch_config;
-  using patcher_buf_type = xrt_core::elf_patcher::buf_type;
-  using patcher_symbol_type = xrt_core::elf_patcher::symbol_type;
-
-  // Map of argument name to patcher config for each ctrl code id
-  // key - ctrl code id, value - map of argument name to patcher config
-  // Stores static configuration only
-  std::map<uint32_t, std::map<std::string, patcher_config>> m_arg2patcher;
-
   // NOLINTEND
 
   // elf_impl() - constructor
@@ -161,17 +149,6 @@ public:
   // Get the ERT command opcode in ELF flow
   virtual ert_cmd_opcode
   get_ert_opcode() const = 0;
-
-  // Get patcher configs for a specific ctrl code id.
-  // Returns const pointer into m_arg2patcher — zero-copy, used on hot path.
-  const std::map<std::string, patcher_config>*
-  get_patcher_configs(uint32_t ctrl_code_id) const
-  {
-    auto it = m_arg2patcher.find(ctrl_code_id);
-    if (it != m_arg2patcher.end())
-      return &it->second;
-    return nullptr;
-  }
 
   // ---- All buffer accessors forward directly to aiebu::elf ----
   // module_run calls these with the ctrl_code_id it already holds,

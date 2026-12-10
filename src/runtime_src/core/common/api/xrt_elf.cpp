@@ -98,39 +98,6 @@ create_kernels(const aiebu::elf& elf)
   return kernels;
 }
 
-// Translate patch_points from aiebu::elf into an m_arg2patcher map.
-// The key-string format and patcher_config/patch_config field layout
-// are intentionally identical to the old ELFIO-based parsing, so the
-// hot-path get_patcher_configs() / symbol_patcher::patch_symbol() are unchanged.
-static std::map<uint32_t, std::map<std::string, xrt_core::elf_patcher::patcher_config>>
-create_arg2patcher(const aiebu::elf& elf)
-{
-  using patcher_config   = xrt_core::elf_patcher::patcher_config;
-  using patch_config     = xrt_core::elf_patcher::patch_config;
-  using patcher_buf_type = xrt_core::elf_patcher::buf_type;
-  using patcher_sym_type = xrt_core::elf_patcher::symbol_type;
-
-  std::map<uint32_t, std::map<std::string, patcher_config>> out;
-  for (const auto& [grp_idx, key_map] : elf.get_patch_points()) {
-    for (const auto& [key, pts] : key_map) {
-      for (const auto& pp : pts) {
-        patch_config pc{pp.section_offset, pp.base_bo_offset, pp.mask};
-        auto btype  = static_cast<patcher_buf_type>(pp.target_buf);
-        auto schema = static_cast<patcher_sym_type>(pp.schema);
-
-        auto& slot = out[grp_idx];
-        auto  it   = slot.find(key);
-        if (it != slot.end())
-          it->second.add_patch(pc);
-        else
-          slot.emplace(key, patcher_config{schema, {pc}, btype});
-
-      }
-    }
-  }
-  return out;
-}
-
 } // namespace
 
 namespace xrt {
@@ -232,10 +199,10 @@ elf_impl(aiebu::elf&& elf, std::string path)
   , m_platform{static_cast<xrt::elf::platform>(m_elf.get_os_abi())}
   , m_path{std::move(path)}
   , m_kernels{create_kernels(m_elf)}
-  , m_arg2patcher{create_arg2patcher(m_elf)}
 {
-  // m_patch_points has been translated into m_arg2patcher; release it to
-  // avoid retaining a duplicate copy for the lifetime of the ELF object.
+  // Patching reads the permanent patch table inside aiebu::elf.  Nothing in XRT
+  // reads the transitional patch-point map any more, so release it rather than
+  // keep a duplicate copy for the lifetime of the ELF object.
   m_elf.clear_patch_points();
 }
 
