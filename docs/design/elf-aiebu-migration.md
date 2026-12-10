@@ -1566,7 +1566,8 @@ gate, it's a number nobody can act on.
 | `bo.map()` and `bo.sync()` call counts and total synced bytes per submission | Exact counts from a temporary, uncommitted counter around the calls | **Baseline only** | Must not exceed baseline |
 | Lookup and write cost of the new code alone | Headless micro-benchmark: for every key of a real ELF, time old (`symbol_patcher::patch_symbol_raw` plus key building and map lookup) against new (`patch_context::find` + `patch`) on a plain buffer | **Yes** — both sides run now, no device | Not repeated |
 | Retained memory: table vs `m_arg2patcher` | Build both from the same ELF's patch points under a counting allocator and compare exact byte totals (deterministic, no statistics needed) | **Yes** | Not repeated |
-| ELF load time and peak heap | Time and heap high-water mark around `xrt::elf` construction | **Baseline only** | Compare to baseline |
+| ELF load time and peak heap | Time and heap high-water mark around `xrt::elf` construction.  Until Step 2.1d the peak includes AIEBU's transitional patch-point map as well as the permanent table, so expect it not to improve; judge it against its own threshold and repeat after 2.1d | **Baseline only** | Compare to baseline |
+| Per-run heap | Retained and peak heap of each `module_run`: the two Gen2+ completion bitmaps (about R/4 bytes for R relocations) and the descriptor caches, for a sparse run and a fully patched run, with several runs sharing one `aiebu::elf` | **Baseline only** | Compare to baseline |
 | Completion-check cost on a single-argument update inside a large group (Gen2+) | Only meaningful once the O(1) counter exists | Not possible | Compare to baseline |
 
 *How to take the baseline.*  Use one machine and one Release build with
@@ -1632,6 +1633,37 @@ Behaviour that differs from before, all intended:
   where the old bookkeeping merged them.
 - The debug "Patched ..." message names the ctrlpkt argument without its section
   suffix.
+
+**Observations from review of Step 2.1c — not changed.**  Each of these also
+holds for the legacy patcher or is an error-path cost, so none was worked around
+in the cutover.  Revisit them only if they show up in practice.
+- *Overlapping descriptor windows.*  The legacy patcher synced each site right
+  after writing it.  Now every site is patched first and the reported ranges are
+  synced afterwards, and a re-patch restores each site's whole descriptor window
+  (as the legacy patcher did).  If two sites of one relocation have overlapping
+  windows, a later restore could overwrite an earlier site's new words in the host
+  buffer before they are synced, so a stale address could reach the device.  The
+  host bytes are the same as legacy; the device bytes differ.  A scan of about 40
+  real ELFs (up to 63,000 sites) found no overlapping windows.  If one appears,
+  either restore only the words an encoder writes or sync per site.
+- *Failure part way through one argument.*  An argument is written into every
+  buffer it appears in (ctrltext, pad, each ctrlpkt).  If syncing one fails, the
+  update stops there, leaving some buffers with the new address and others with
+  the old.  The legacy code stopped at the same point; `set_arg()` throws to the
+  caller either way.  The recovery upload then sends the host buffers as they are.
+- *Zero patch hits skip the Gen2+ completeness check.*  If the ELF has
+  relocations but none is patched, `m_dirty` stays false and the first submission
+  uploads and returns without checking.  Inherited from the legacy code.
+  Checking regardless of `m_dirty` would reject runs that succeed today, so it
+  needs a decision and a hardware run of its own.
+- *Sparse first run.*  An incomplete Gen2+ run now uploads its buffers and then
+  throws, where the legacy code threw first.  Error path only.  A counter of
+  relocations that are patched or pending would let the check come first.
+- *Test coverage.*  The completion tracker and `sync_patch_ranges()` were checked
+  with throwaway tests that are not in the repository.  No test drives a real
+  `module_run` through an injected sync failure, the find-before-map call count,
+  or two ctrlpkt sections carrying one argument.  Available real ELFs use schemas
+  2, 4, 5 and 6 only and none has a ctrlpkt relocation.
 
 **Step 2.1c required tests** — these cover the bookkeeping that 2.1c replaces, and
 must pass before the Step 2.1c gate:
