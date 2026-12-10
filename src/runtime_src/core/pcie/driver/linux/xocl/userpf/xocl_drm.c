@@ -17,12 +17,15 @@
  */
 
 #include <linux/version.h>
+#if defined(__has_include)
+#if __has_include(<linux/pfn_t.h>)
+#define XOCL_HAVE_PFN_T 1
+#endif
+#endif
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(3, 0, 0)
 #include <drm/drm_backport.h>
 #endif
-#if ((LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) && \
-     (LINUX_VERSION_CODE < KERNEL_VERSION(6, 17, 0))) || \
-	defined(RHEL_RELEASE_VERSION)
+#if defined(XOCL_HAVE_PFN_T)
 #include <linux/pfn_t.h>
 #endif
 #include <linux/pagemap.h>
@@ -305,7 +308,7 @@ int xocl_gem_fault(struct vm_area_struct *vma, struct vm_fault *vmf)
 	 * kernel support is dropped.
 	 */
 	if (xocl_bo_p2p(xobj) || xocl_bo_import(xobj)) {
-#if defined(RHEL_RELEASE_VERSION) && (LINUX_VERSION_CODE < KERNEL_VERSION(6, 17, 0))
+#if defined(RHEL_RELEASE_VERSION) && defined(XOCL_HAVE_PFN_T)
 		pfn_t pfn;
 		pfn = phys_to_pfn_t(page_to_phys(xobj->pages[page_offset]), PFN_MAP|PFN_DEV);
 #if RHEL_RELEASE_CODE < RHEL_RELEASE_VERSION(8, 2)
@@ -320,8 +323,7 @@ int xocl_gem_fault(struct vm_area_struct *vma, struct vm_fault *vmf)
 /*  vm_insert_page does not allow driver to insert anonymous pages.
  *  Instead, we call vm_insert_mixed.
  */
-#if ((LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) && \
-     (LINUX_VERSION_CODE < KERNEL_VERSION(6, 17, 0))) || defined(RHEL_RELEASE_VERSION)
+#if defined(XOCL_HAVE_PFN_T)
 		pfn_t pfn;
 		pfn = phys_to_pfn_t(page_to_phys(xobj->pages[page_offset]), PFN_MAP);
 #if defined(RHEL_RELEASE_VERSION)
