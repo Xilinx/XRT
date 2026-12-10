@@ -253,6 +253,67 @@ public:
       new_ex = std::current_exception();
     }
 
+    compare_outcomes(where, old_ex, new_ex, base, scratch.data(), size, cfg, result);
+  }
+
+  // The raw shim path found nothing for this argument; patch_raw must agree.
+  static void
+  check_raw_miss(const aiebu::elf& elf, uint32_t grp_idx, buf_type type,
+                 std::string_view arg, uint32_t index)
+  {
+    aiebu::patch_context lookup(elf, grp_idx);
+    if (lookup.find(arg, index, to_aiebu(type)))
+      throw std::runtime_error(describe(type, arg, 0, true) +
+                               "patch_raw resolved an argument the raw symbol_patcher did not");
+  }
+
+  // Raw shim path: run old_patch (patch_symbol_raw on the caller's buffer) and
+  // aiebu::patch_context::patch_raw on a copy of the buffer's prior contents,
+  // then compare.  Both are stateless, so there is no cache to keep in step.
+  // Rethrows whatever old_patch threw so callers see unchanged behaviour.
+  template <typename OldPatch>
+  static void
+  patch_raw_and_compare(const aiebu::elf& elf, uint32_t grp_idx, uint8_t* base, size_t size,
+                        buf_type type, std::string_view arg, uint32_t index,
+                        const patcher_config& cfg, uint64_t value, OldPatch&& old_patch)
+  {
+    auto where = describe(type, arg, value, true);
+    scratch_copy scratch(base, size);
+
+    std::exception_ptr old_ex;
+    try {
+      old_patch();
+    }
+    catch (...) {
+      old_ex = std::current_exception();
+    }
+
+    std::exception_ptr new_ex;
+    std::optional<aiebu::patch_result> result;
+    try {
+      result = aiebu::patch_context::patch_raw(scratch.data(), size, elf, grp_idx, arg, index,
+                                               value, to_aiebu(type), get_ddr_aie_addr_offset());
+    }
+    catch (...) {
+      new_ex = std::current_exception();
+    }
+
+    if (!new_ex && !result)
+      throw std::runtime_error(where + "the raw symbol_patcher resolved an argument patch_raw did not");
+
+    compare_outcomes(where, old_ex, new_ex, base, scratch.data(), size, cfg,
+                     result ? *result : aiebu::patch_result{});
+  }
+
+private:
+  // Compare how the legacy patch and the aiebu patch of one buffer finished:
+  // the kind of failure first, then bytes and sync ranges when both succeeded.
+  static void
+  compare_outcomes(const std::string& where, const std::exception_ptr& old_ex,
+                   const std::exception_ptr& new_ex, const uint8_t* base,
+                   const uint8_t* scratch, size_t size, const patcher_config& cfg,
+                   const aiebu::patch_result& result)
+  {
     // A failure that is not a patching failure (a bo.sync() error, say) is not
     // something patch_context can be compared against; report it unchanged.
     auto old_failure = classify(old_ex);
@@ -269,13 +330,12 @@ public:
     if (old_ex)
       std::rethrow_exception(old_ex);
 
-    compare_bytes(where, base, scratch.data(), size);
+    compare_bytes(where, base, scratch, size);
     compare_ranges(where, cfg, result);
 
     xrt_core::message::send(xrt_core::message::severity_level::debug, "patch validate", where);
   }
 
-private:
   static void
   compare_bytes(const std::string& where, const uint8_t* base,
                 const uint8_t* scratch, size_t size)
