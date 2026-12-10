@@ -51,7 +51,7 @@ if (MSVC)
     # VS generator and override the per-target /MT that xclbinutil/xrt-smi need.
     $<$<NOT:$<BOOL:${ENABLE_ASAN}>>:/MT$<$<CONFIG:Debug>:d>>
     /Zc:__cplusplus
-    /Zi           # generate pdb files even in release mode
+    $<IF:$<STREQUAL:$ENV{CO_TURBO_MODE_ACTIVE},1>,/Z7,/Zi>  # pdb debug info even in release mode; /Z7 lets ccache cache objects
     /sdl          # enable security checks
     /Gs           # control stack checking calls
     /Qspectre     # compile with the Spectre mitigations switch
