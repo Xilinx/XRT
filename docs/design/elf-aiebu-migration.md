@@ -1605,6 +1605,34 @@ patching state.  `m_patched_args`/`m_pending_keys` are replaced by the
 `std::vector<bool>` completion/pending tracking described above, sized from
 `patch_context::expected_patch_count()` — also owned by XRT, not AIEBU.
 
+**Status:** implemented as a single cutover change, so it can be reverted as one
+unit if the Step 2.1c gate fails.
+- `symbol_patcher`, `m_arg2patcher`, `m_patcher_configs`, `m_patchers` and
+  `m_patched_args` are gone from `xrt_module.cpp`, `elf_int.h` and `xrt_elf.cpp`.
+  `module_run` holds an `aiebu::patch_context` by value; `patch_helper()` finds
+  the relocation, maps the buffer only on a hit, patches, and syncs the reported
+  ranges.
+- Gen2+ completion is `completion_tracker` (`elf_patch_tracker.h`); Gen2 keeps
+  none.  Each ctrlpkt section's id is worked out once when its buffer is created.
+- The raw shim (`module_int::patch()`) now uses `patch_context::patch_raw()` and
+  keeps its three error messages and the bounds error type.
+- The 2.1b dual-write validator and its `XRT_PATCH_VALIDATE` option are removed:
+  it compared against the legacy patcher, which no longer runs.  Builds from the
+  commit before the cutover still have it, and are the source of the baseline.
+- `elf_impl` still calls `clear_patch_points()` after construction, so the
+  transitional patch-point map is not kept alongside the permanent table until
+  Step 2.1d removes it.
+
+Behaviour that differs from before, all intended:
+- `sync_if_dirty()` uploads whole buffers first (first run, or after a failed
+  sync) and checks completion afterwards, so an incomplete run now uploads and
+  then throws.
+- `m_dirty` is set as soon as a buffer is written, before its ranges are synced.
+- Two ctrlpkt sections carrying the same argument are counted as two relocations,
+  where the old bookkeeping merged them.
+- The debug "Patched ..." message names the ctrlpkt argument without its section
+  suffix.
+
 **Step 2.1c required tests** — these cover the bookkeeping that 2.1c replaces, and
 must pass before the Step 2.1c gate:
 
