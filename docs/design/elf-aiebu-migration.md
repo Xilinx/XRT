@@ -1414,6 +1414,12 @@ runs actually hit (the real-ELF fixtures available to AIEBU cover only
 report coverage).  Any schema or multi-section ctrlpkt case those tests miss
 still needs a targeted fixture or a hardware test that produces it.
 
+The raw shim path (`module_int::patch()`, stateless `patch_symbol_raw`) is
+validated the same way: with `XRT_PATCH_VALIDATE` on, each argument is also
+patched by `patch_context::patch_raw()` on a copy of the buffer, and the bytes,
+sync ranges, lookup result and failure kind are compared.  It is exercised by
+the shim tests that call `module_int::patch()`, not by `xrt::module` runs.
+
 Each validation point must operate on **independent buffer copies**.  The old
 `symbol_patcher` path modifies the buffer in place; if both paths run on the
 same mapping the second path sees an already-modified buffer and the comparison
