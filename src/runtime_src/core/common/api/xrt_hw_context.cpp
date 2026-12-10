@@ -28,6 +28,9 @@
 #include "elf_int.h"
 #include "xclbin_int.h"
 
+#include "core/common/aiebu/src/cpp/include/aiebu/aie_datatype.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <ctime>
 #include <fstream>
@@ -99,6 +102,48 @@ to_cfg_type(const xrt::hw_context::cfg_param_type& cfg)
     out[key] = std::to_string(val);
 
   return out;
+}
+
+// Demand rank for AIE datatype arbitration.
+// Rank 0 (low):     INT2/INT4/INT8/INT16                → 1108 MHz
+// Rank 1 (high):    MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8 → 1029 MHz
+// Rank 2 (unknown): all other datatypes treated high demanding datatype -> 1029 MHZ
+static int
+aie_datatype_demand_rank(aiebu::aie_datatype dt)
+{
+  switch (dt) {
+  case aiebu::aie_datatype::INT2:
+  case aiebu::aie_datatype::INT4:
+  case aiebu::aie_datatype::INT8:
+  case aiebu::aie_datatype::INT16:
+    return 0;
+  case aiebu::aie_datatype::MXINT8:
+  case aiebu::aie_datatype::MXFP4:
+  case aiebu::aie_datatype::MXFP6:
+  case aiebu::aie_datatype::MXFP8:
+  case aiebu::aie_datatype::BF16:
+  case aiebu::aie_datatype::FP8:
+    return 1;
+  default:
+    return 2; // unknown: treat as highest demand (conservative)
+  }
+}
+
+// Inject the most demanding datatype QoS hint into cfg.
+// Returns the demand rank of the injected datatype, or -1 when datatypes is empty.
+static int
+inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
+                     const std::vector<aiebu::aie_datatype>& datatypes)
+{
+  if (datatypes.empty())
+    return -1;
+
+  auto it = std::max_element(datatypes.begin(), datatypes.end(),
+    [](aiebu::aie_datatype a, aiebu::aie_datatype b) {
+      return aie_datatype_demand_rank(a) < aie_datatype_demand_rank(b);
+    });
+  cfg.insert_or_assign("datatype", static_cast<uint32_t>(*it));
+  return aie_datatype_demand_rank(*it);
 }
 
 } // namespace
@@ -236,6 +281,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
   cfg_storage m_cfg_storage;
 
   access_mode m_mode;
+  int m_enforced_datatype_rank = -1;  // highest rank communicated to driver; -1 = none yet
   std::unique_ptr<xrt_core::hwctx_handle> m_hdl;
   std::unique_ptr<uc_log_buffer> m_uc_log_buf;
   std::unique_ptr<xrt_core::dtrace_buffer_dumper> m_dtrace_result_buf;
@@ -268,6 +314,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
 
       m_elf_map.emplace(kernel_name, elf);
     }
+
   }
 
   // init_from_elf() - Initialize this hwctx from an ELF
@@ -280,7 +327,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
   void
   init_from_elf(const xrt::elf& elf, uint32_t partition_size)
   {
-    m_hdl = m_core_device->create_hw_context(elf, effective_cfg_param(m_cfg_storage), m_mode);
+    m_hdl = m_core_device->create_hw_context(elf, cfg_param_with_datatype_hint(elf), m_mode);
     m_partition_size = partition_size;
     update_from_elf(elf);
     m_elf_flow = true; // ELF flow
@@ -306,6 +353,17 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
     }, cfg);
 
     return cfg;
+  }
+
+  // Build a cfg_param_type from m_cfg_storage with the datatype hint injected.
+  // Also records m_enforced_datatype_rank for subsequent add_config() comparisons.
+  // The hint is NOT stored back into m_cfg_storage — it is create-time only.
+  cfg_param_type
+  cfg_param_with_datatype_hint(const xrt::elf& elf)
+  {
+    auto param = effective_cfg_param(m_cfg_storage);
+    m_enforced_datatype_rank = inject_datatype_hint(param, elf.get_handle()->get_aiebu_elf().get_datatypes());
+    return param;
   }
 
   // The aie2ps parts whose shim already attaches a uC log buffer: T50, T20, T10.
@@ -441,7 +499,7 @@ public:
     , m_partition_size{elf.get_partition_size()}
     , m_cfg_storage{amend_cfg(std::move(cfg))}
     , m_mode{mode}
-    , m_hdl{m_core_device->create_hw_context(elf, effective_cfg_param(m_cfg_storage), m_mode)}
+    , m_hdl{m_core_device->create_hw_context(elf, cfg_param_with_datatype_hint(elf), m_mode)}
     , m_uc_log_buf(init_uc_log_buf(m_core_device, m_hdl.get()))
     , m_elf_flow{true}
   {
@@ -519,8 +577,15 @@ public:
         throw std::runtime_error("can not add config to ctx with different configuration\n");
 
       if (m_hdl) {
-        // Add ELF kernels to elf map. Throws if kernel already in map
+        // Add ELF kernels to elf map. Throws if kernel already in map.
         update_from_elf(elf);
+        // Notify driver only when the new ELF higher rank datatype.
+        cfg_param_type dt_cfg;
+        int new_rank = inject_datatype_hint(dt_cfg, elf.get_handle()->get_aiebu_elf().get_datatypes());
+        if (new_rank > m_enforced_datatype_rank) {
+          m_enforced_datatype_rank = new_rank;
+          m_hdl->update_qos(dt_cfg);
+        }
       }
       else {
         // Intialize this hwctx, and add kernels
@@ -550,14 +615,19 @@ public:
     if (std::holds_alternative<cfg_type>(m_cfg_storage))
       throw std::runtime_error("update_qos is not supported for experimental cfg_type");
 
+    // "datatype" is owned by XRT (derived from ELF) — strip it from user-supplied
+    // QoS so it cannot be overridden at runtime
+    auto effective_qos = qos;
+    effective_qos.erase("datatype");
+
     if (m_hdl) {
-      m_hdl->update_qos(qos);
+      m_hdl->update_qos(effective_qos);
       // Store updated QoS after a successful update_qos call to shim
-      m_cfg_storage = qos;
+      m_cfg_storage = effective_qos;
     }
     else
       // Store QoS if hw ctx handle is not yet created
-      m_cfg_storage = qos;
+      m_cfg_storage = effective_qos;
   }
 
   void
