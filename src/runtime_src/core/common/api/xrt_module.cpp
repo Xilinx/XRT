@@ -1551,13 +1551,26 @@ patch(const xrt::module& module, uint8_t* ibuf, size_t sz,
       // Try with index
       auto index_key = xrt_core::elf_patcher::generate_key_string(std::to_string(index), type);
       it = patcher_configs->find(index_key);
-      if (it == patcher_configs->end())
+      if (it == patcher_configs->end()) {
+#ifdef XRT_PATCH_VALIDATE
+        xrt_core::elf_patcher::patch_validator::check_raw_miss(
+            elf_hdl->get_aiebu_elf(), ctrl_code_id, type, arg_name, static_cast<uint32_t>(index));
+#endif
         throw std::runtime_error{"Failed to patch " + arg_name};
-
+      }
     }
     // Use the static patch method — no per-run state needed here since the
     // caller owns ibuf and handles sync themselves.
+#ifdef XRT_PATCH_VALIDATE
+    xrt_core::elf_patcher::patch_validator::patch_raw_and_compare(
+        elf_hdl->get_aiebu_elf(), ctrl_code_id, ibuf, sz, type, arg_name,
+        static_cast<uint32_t>(index), it->second, arg_addr,
+        [&] {
+          xrt_core::elf_patcher::symbol_patcher::patch_symbol_raw(ibuf, sz, arg_addr, it->second);
+        });
+#else
     xrt_core::elf_patcher::symbol_patcher::patch_symbol_raw(ibuf, sz, arg_addr, it->second);
+#endif
     index++;
   }
 }
