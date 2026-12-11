@@ -1727,6 +1727,11 @@ Checklist:
 - Remove `elf_patcher.cpp` from the source list in
   `src/runtime_src/core/common/api/CMakeLists.txt:5`.
 - Remove `get_patch_points()` and `clear_patch_points()` from `aiebu::elf`.
+- Remove the `AIEBU_PATCH_CONTEXT` CMake option from AIEBU and from XRT's
+  `core/common/CMakeLists.txt`; the relocation table is then always built.  Until
+  then the option keeps the table from being built for an XRT that does not use it,
+  so an older XRT works with this AIEBU at no extra cost.  It is on by default only
+  when AIEBU is the top-level project, and XRT turns it on.
 - Pin the XRT submodule pointer to the AIEBU revision that includes the
   `patch_context` implementation.
 - Update or remove the AIEBU reader tests that call `get_patch_points()` and
