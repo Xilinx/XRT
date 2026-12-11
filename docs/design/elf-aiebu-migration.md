@@ -1566,7 +1566,7 @@ gate, it's a number nobody can act on.
 | `bo.map()` and `bo.sync()` call counts and total synced bytes per submission | Exact counts from a temporary, uncommitted counter around the calls | **Baseline only** | Must not exceed baseline |
 | Lookup and write cost of the new code alone | Headless micro-benchmark: for every key of a real ELF, time old (`symbol_patcher::patch_symbol_raw` plus key building and map lookup) against new (`patch_context::find` + `patch`) on a plain buffer | **Yes** — both sides run now, no device | Not repeated |
 | Retained memory: table vs `m_arg2patcher` | Build both from the same ELF's patch points under a counting allocator and compare exact byte totals (deterministic, no statistics needed) | **Yes** | Not repeated |
-| ELF load time and peak heap | Time and heap high-water mark around `xrt::elf` construction.  Until Step 2.1d the peak includes AIEBU's transitional patch-point map as well as the permanent table, so expect it not to improve; judge it against its own threshold and repeat after 2.1d | **Baseline only** | Compare to baseline |
+| ELF load time and peak heap | Time and heap high-water mark around `xrt::elf` construction.  AIEBU, built with `AIEBU_PATCH_CONTEXT`, no longer builds the transitional patch-point map, so expect the load peak to be lower than with both built: on the five largest ELFs available that map is 0.25 to 5.6 MB (single measurement) | **Baseline only** | Compare to baseline |
 | Per-run heap | Retained and peak heap of each `module_run`: the two Gen2+ completion bitmaps (about R/4 bytes for R relocations) and the descriptor caches, for a sparse run and a fully patched run, with several runs sharing one `aiebu::elf` | **Baseline only** | Compare to baseline |
 | Completion-check cost on a single-argument update inside a large group (Gen2+) | Only meaningful once the O(1) counter exists | Not possible | Compare to baseline |
 
@@ -1620,9 +1620,10 @@ unit if the Step 2.1c gate fails.
 - The 2.1b dual-write validator and its `XRT_PATCH_VALIDATE` option are removed:
   it compared against the legacy patcher, which no longer runs.  Builds from the
   commit before the cutover still have it, and are the source of the baseline.
-- `elf_impl` still calls `clear_patch_points()` after construction, so the
-  transitional patch-point map is not kept alongside the permanent table until
-  Step 2.1d removes it.
+- XRT no longer uses any of the transitional patch-point API, and `elf_impl` no
+  longer calls `clear_patch_points()`.  XRT builds AIEBU with `AIEBU_PATCH_CONTEXT`,
+  which builds the relocation table and not the patch-point map, so there is no
+  map to free.
 
 Behaviour that differs from before, all intended:
 - `sync_if_dirty()` uploads whole buffers first (first run, or after a failed
@@ -1729,16 +1730,18 @@ Checklist:
 - Remove `get_patch_points()` and `clear_patch_points()` from `aiebu::elf`.
 - Remove the `AIEBU_PATCH_CONTEXT` CMake option from AIEBU and from XRT's
   `core/common/CMakeLists.txt`; the relocation table is then always built.  Until
-  then the option keeps the table from being built for an XRT that does not use it,
-  so an older XRT works with this AIEBU at no extra cost.  It is on by default only
-  when AIEBU is the top-level project, and XRT turns it on.
+  then the option chooses which one way of patching AIEBU builds: on, the
+  relocation table behind `patch_context` and not the patch points; off, the patch
+  points and not the table.  Either way a program pays for only one, so an older
+  XRT works with this AIEBU at no extra cost.  It is on by default only when AIEBU
+  is the top-level project, and XRT turns it on.
 - Pin the XRT submodule pointer to the AIEBU revision that includes the
   `patch_context` implementation.
-- Update or remove the AIEBU reader tests that call `get_patch_points()` and
-  `clear_patch_points()` (`aiebu/test/cpp_test/cpp_api/elf_reader_test.cpp:285`
-  — `test_patch_points()` and `test_clear_patch_points()`).  These tests must
-  be rewritten against `patch_context` or removed when the functions are deleted
-  from `aiebu::elf`.
+- Remove the AIEBU reader tests guarded by `#ifndef AIEBU_PATCH_CONTEXT` in
+  `elf_reader_test.cpp`: `test_patch_points()`, `test_clear_patch_points()` and
+  `test_pdi_symbols_crosscheck()`.  The last compares `get_pdi_symbols()` with the
+  PDI patch points, so it needs rewriting against something else, not just
+  removing.  They only run in a build with the option off.
 
 **Exit criterion:** `elf_patcher.h` does not exist in XRT.  `get_patch_points()`
 does not exist in `aiebu::elf`.  All existing module tests pass.
