@@ -344,8 +344,17 @@ zocl_info_cu_ioctl(struct drm_device *ddev, void *data, struct drm_file *filp)
 
 out:
 	if (apt_idx < 0 || apt_idx >= zdev->cu_subdev.num_apts) {
-		DRM_ERROR("%s: invalid apt_idx=%d for cu_idx=%d (num_apts=%d)",
-			__func__, apt_idx, cu_idx, zdev->cu_subdev.num_apts);
+		/*
+		 * cu_idx == -1 is a lookup by address. No aperture there is a
+		 * normal result, for example a debug IP in System RAM, so log it
+		 * at debug. The caller reports a real failure. A lookup by CU
+		 * index that fails is an error.
+		 */
+		if (args->cu_idx == -1)
+			DRM_DEBUG("%s: no aperture for addr %pa\n", __func__, &addr);
+		else
+			DRM_ERROR("%s: invalid apt_idx=%d for cu_idx=%d (num_apts=%d)",
+				__func__, apt_idx, cu_idx, zdev->cu_subdev.num_apts);
 		return -EINVAL;
 	}
 

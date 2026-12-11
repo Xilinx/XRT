@@ -156,7 +156,8 @@ shim::
 // For the future, this could be used to support any address aperture.
 int
 shim::
-mapKernelControl(const std::vector<std::pair<uint64_t, size_t>>& offsets)
+mapKernelControl(const std::vector<std::pair<uint64_t, size_t>>& offsets,
+                 bool skip_unmappable)
 {
   void *ptr = NULL;
 
@@ -176,6 +177,16 @@ mapKernelControl(const std::vector<std::pair<uint64_t, size_t>>& offsets)
         drm_zocl_info_cu info = {offset_it->first, -1, -1, 0};
         int result = ioctl(mKernelFD, DRM_IOCTL_ZOCL_INFO_CU, &info);
         if (result) {
+          if (skip_unmappable && errno == EINVAL) {
+            // Debug IPs only: both callers pass skip_unmappable for
+            // get_dbg_ips_pair, and CU mapping leaves it false. EINVAL means
+            // the driver created no aperture for this address, such as System
+            // RAM. Skip it and keep mapping the rest. Other errors stay fatal.
+            xclLog(XRT_INFO, "%s: Skipping 0x%lx, it cannot be mapped (%s)",
+                   __func__, offset_it->first, std::strerror(errno));
+            ++offset_it;
+            continue;
+          }
           xclLog(XRT_ERROR, "%s: Failed to find CU info 0x%lx", __func__, offset_it->first);
           return -errno;
         }
@@ -1408,7 +1419,7 @@ int shim::load_hw_axlf(xclDeviceHandle handle, const xclBin *buffer, drm_zocl_cr
 	  xclLog(XRT_WARNING, "%s: Map CUs Failed\n", __func__);
 	  return ret;
   }
-  ret = drv->mapKernelControl(xrt_core::xclbin::get_dbg_ips_pair(buffer));
+  ret = drv->mapKernelControl(xrt_core::xclbin::get_dbg_ips_pair(buffer), true);
   if (ret) {
 	  xclLog(XRT_WARNING, "%s: Map Debug IPs Failed\n", __func__);
 	  return ret;
@@ -2663,7 +2674,7 @@ xclLoadXclBinImpl(xclDeviceHandle handle, const xclBin *buffer, bool meta)
 	printf("Map CUs Failed\n");
 	return ret;
       }
-      ret = drv->mapKernelControl(xrt_core::xclbin::get_dbg_ips_pair(buffer));
+      ret = drv->mapKernelControl(xrt_core::xclbin::get_dbg_ips_pair(buffer), true);
       if (ret) {
 	printf("Map Debug IPs Failed\n");
 	return ret;
