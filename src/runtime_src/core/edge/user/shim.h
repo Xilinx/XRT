@@ -238,7 +238,10 @@ public:
   ~shim();
   shim(unsigned index, std::shared_ptr<xrt_core::edge::dev_zocl> edev_zocl);
 
-  int mapKernelControl(const std::vector<std::pair<uint64_t, size_t>>& offsets);
+  // With skip_unmappable set, an entry the driver cannot map (EINVAL) is logged
+  // and skipped, and the remaining entries are still mapped. Used for debug IPs.
+  int mapKernelControl(const std::vector<std::pair<uint64_t, size_t>>& offsets,
+                       bool skip_unmappable = false);
   void *getVirtAddressOfApture(xclAddressSpace space, const uint64_t phy_addr, uint64_t& offset);
 
   // Raw read/write

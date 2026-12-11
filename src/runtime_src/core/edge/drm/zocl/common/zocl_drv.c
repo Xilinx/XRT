@@ -1017,12 +1017,11 @@ static int zocl_mmap(struct file *filp, struct vm_area_struct *vma)
 	if (vsize > apts[apt_idx].size)
 		return -EINVAL;
 
-	/* WORKAROUND CR-1290652: only debug IP apertures can be in System RAM
-	 * (see zocl_update_apertures()). Warn and map anyway.
-	 */
-	if (!zocl_apt_range_is_mmio(phy_addr, vsize))
-		DRM_WARN("Aperture %lu at %pa is in System RAM, mapping it anyway (SECURITY RISK)\n",
-			 apt_idx, &phy_addr);
+	if (!zocl_apt_range_is_mmio(phy_addr, vsize)) {
+		DRM_ERROR("Aperture %lu at %pa is not a register window\n",
+			  apt_idx, &phy_addr);
+		return -EINVAL;
+	}
 
 	vma->vm_pgoff = phy_addr >> PAGE_SHIFT;
 	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
