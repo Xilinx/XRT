@@ -18,7 +18,9 @@ else()
   set(AIEBU_UPSTREAM ${XRT_UPSTREAM})
   set(AIEBU_INSTALL_STATIC_LIBRARY ${XRT_INSTALL_STATIC_LIBRARY})
   # XRT patches through aiebu::patch_context, which needs the relocation table
-  # AIEBU builds while parsing an ELF.  AIEBU leaves it off when embedded.
+  # AIEBU builds while parsing an ELF.  With this on AIEBU builds only that table
+  # and not the older patch-point map XRT no longer uses.  AIEBU leaves it off when
+  # embedded, which keeps the older map for an XRT that still needs it.
   set(AIEBU_PATCH_CONTEXT ON)
 
   xrt_add_subdirectory(aiebu)

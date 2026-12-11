@@ -199,12 +199,7 @@ elf_impl(aiebu::elf&& elf, std::string path)
   , m_platform{static_cast<xrt::elf::platform>(m_elf.get_os_abi())}
   , m_path{std::move(path)}
   , m_kernels{create_kernels(m_elf)}
-{
-  // Patching reads the permanent patch table inside aiebu::elf.  Nothing in XRT
-  // reads the transitional patch-point map any more, so release it rather than
-  // keep a duplicate copy for the lifetime of the ELF object.
-  m_elf.clear_patch_points();
-}
+{}
 
 // Get configuration UUID from ELF
 // Returns an empty UUID if the section is absent (e.g. partial ELFs).
