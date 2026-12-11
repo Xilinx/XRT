@@ -17,6 +17,9 @@ else()
   set(AIEBU_DEV_COMPONENT ${XRT_BASE_DEV_COMPONENT})
   set(AIEBU_UPSTREAM ${XRT_UPSTREAM})
   set(AIEBU_INSTALL_STATIC_LIBRARY ${XRT_INSTALL_STATIC_LIBRARY})
+  # XRT patches through aiebu::patch_context, which needs the relocation table
+  # AIEBU builds while parsing an ELF.  AIEBU leaves it off when embedded.
+  set(AIEBU_PATCH_CONTEXT ON)
 
   xrt_add_subdirectory(aiebu)
 endif()
