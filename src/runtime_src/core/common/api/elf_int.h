@@ -10,6 +10,7 @@
 
 #include "core/common/config.h"
 #include "core/common/xclbin_parser.h"
+#include "core/include/xrt/detail/span.h"
 #include "core/include/xrt/experimental/xrt_elf.h"
 #include "core/include/xrt/xrt_bo.h"
 #include "elf_patcher.h"
@@ -150,60 +151,183 @@ public:
   virtual ert_cmd_opcode
   get_ert_opcode() const = 0;
 
+  // Non-owning view of a destination buffer.  Callers pass XRT's span; it is
+  // converted to aiebu's only when a call is forwarded to aiebu::elf.
+  template <typename T>
+  using span = xrt::detail::span<T>;
+
   // ---- All buffer accessors forward directly to aiebu::elf ----
   // module_run calls these with the ctrl_code_id it already holds,
   // allocates a BO of the returned size, then copies into the BO mapping.
 
   // gen2: instruction buffer
-  size_t get_instr_buf_size(uint32_t id) const { return m_elf.get_instr_buf_size(id); }
-  void   copy_instr_buf(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_instr_buf(id, d); }
+  size_t
+  get_instr_buf_size(uint32_t id) const
+  {
+    return m_elf.get_instr_buf_size(id);
+  }
+
+  void
+  copy_instr_buf(uint32_t id, span<std::byte> d) const
+  {
+    m_elf.copy_instr_buf(id, to_aiebu(d));
+  }
 
   // gen2: control packet buffer
-  size_t get_ctrl_packet_size(uint32_t id) const { return m_elf.get_ctrl_packet_size(id); }
-  void   copy_ctrl_packet(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrl_packet(id, d); }
+  size_t
+  get_ctrl_packet_size(uint32_t id) const
+  {
+    return m_elf.get_ctrl_packet_size(id);
+  }
+
+  void
+  copy_ctrl_packet(uint32_t id, span<std::byte> d) const
+  {
+    m_elf.copy_ctrl_packet(id, to_aiebu(d));
+  }
 
   // gen2: preemption save / restore buffers
-  size_t get_preempt_save_size(uint32_t id) const { return m_elf.get_preempt_save_size(id); }
-  void   copy_preempt_save(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_preempt_save(id, d); }
-  size_t get_preempt_restore_size(uint32_t id) const { return m_elf.get_preempt_restore_size(id); }
-  void   copy_preempt_restore(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_preempt_restore(id, d); }
-  bool   has_preemption() const { return m_elf.has_preemption(); }
+  size_t
+  get_preempt_save_size(uint32_t id) const
+  {
+    return m_elf.get_preempt_save_size(id);
+  }
+
+  void
+  copy_preempt_save(uint32_t id, span<std::byte> d) const
+  {
+    m_elf.copy_preempt_save(id, to_aiebu(d));
+  }
+
+  size_t
+  get_preempt_restore_size(uint32_t id) const
+  {
+    return m_elf.get_preempt_restore_size(id);
+  }
+
+  void
+  copy_preempt_restore(uint32_t id, span<std::byte> d) const
+  {
+    m_elf.copy_preempt_restore(id, to_aiebu(d));
+  }
+
+  bool
+  has_preemption() const
+  {
+    return m_elf.has_preemption();
+  }
 
   // gen2: PDI buffers
   // O(1) lookup of PDI symbols for a ctrl-code-id; no copy.
   const std::unordered_set<std::string>&
-  get_pdi_symbols(uint32_t ctrl_code_id) const { return m_elf.get_pdi_symbols(ctrl_code_id); }
+  get_pdi_symbols(uint32_t ctrl_code_id) const
+  {
+    return m_elf.get_pdi_symbols(ctrl_code_id);
+  }
 
-  size_t get_pdi_size(const std::string& sym) const { return m_elf.get_pdi_size(sym); }
-  void   copy_pdi(const std::string& sym, aiebu::detail::span<std::byte> d) const { m_elf.copy_pdi(sym, d); }
+  size_t
+  get_pdi_size(const std::string& sym) const
+  {
+    return m_elf.get_pdi_size(sym);
+  }
+
+  void
+  copy_pdi(const std::string& sym, span<std::byte> d) const
+  {
+    m_elf.copy_pdi(sym, to_aiebu(d));
+  }
 
   // gen2: ctrlpkt preemption buffers
-  const std::set<std::string>& get_ctrlpkt_pm_dynsyms() const { return m_elf.get_ctrlpkt_pm_dynsyms(); }
-  size_t get_ctrlpkt_pm_buf_size(const std::string& sym) const { return m_elf.get_ctrlpkt_pm_buf_size(sym); }
-  void   copy_ctrlpkt_pm_buf(const std::string& sym, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrlpkt_pm_buf(sym, d); }
+  const std::set<std::string>&
+  get_ctrlpkt_pm_dynsyms() const
+  {
+    return m_elf.get_ctrlpkt_pm_dynsyms();
+  }
+
+  size_t
+  get_ctrlpkt_pm_buf_size(const std::string& sym) const
+  {
+    return m_elf.get_ctrlpkt_pm_buf_size(sym);
+  }
+
+  void
+  copy_ctrlpkt_pm_buf(const std::string& sym, span<std::byte> d) const
+  {
+    m_elf.copy_ctrlpkt_pm_buf(sym, to_aiebu(d));
+  }
 
   // gen2: ctrl scratch pad memory size
-  size_t get_ctrl_scratch_pad_mem_size() const { return m_elf.get_ctrl_scratch_pad_mem_size(); }
+  size_t
+  get_ctrl_scratch_pad_mem_size() const
+  {
+    return m_elf.get_ctrl_scratch_pad_mem_size();
+  }
 
   // gen2plus: column ctrl-code buffers
-  size_t get_column_count(uint32_t id) const { return m_elf.get_column_count(id); }
-  size_t get_ctrlcode_col_size(uint32_t id, uint32_t col) const { return m_elf.get_ctrlcode_size(id, col); }
-  void   copy_ctrlcode_col(uint32_t id, uint32_t col, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrlcode(id, col, d); }
+  size_t
+  get_column_count(uint32_t id) const
+  {
+    return m_elf.get_column_count(id);
+  }
+
+  size_t
+  get_ctrlcode_col_size(uint32_t id, uint32_t col) const
+  {
+    return m_elf.get_ctrlcode_size(id, col);
+  }
+
+  void
+  copy_ctrlcode_col(uint32_t id, uint32_t col, span<std::byte> d) const
+  {
+    m_elf.copy_ctrlcode(id, col, to_aiebu(d));
+  }
 
   // gen2plus: ctrlpkt buffers
   // Prefer for_each_ctrlpkt() for iteration — avoids the vector<string> heap allocation.
-  std::vector<std::string> get_ctrlpkt_section_names(uint32_t id) const { return m_elf.get_ctrlpkt_section_names(id); }
-  size_t get_ctrlpkt_size(uint32_t id, const std::string& name) const { return m_elf.get_ctrlpkt_size(id, name); }
-  void   copy_ctrlpkt(uint32_t id, const std::string& name, aiebu::detail::span<std::byte> d) const { m_elf.copy_ctrlpkt(id, name, d); }
+  std::vector<std::string>
+  get_ctrlpkt_section_names(uint32_t id) const
+  {
+    return m_elf.get_ctrlpkt_section_names(id);
+  }
+
+  size_t
+  get_ctrlpkt_size(uint32_t id, const std::string& name) const
+  {
+    return m_elf.get_ctrlpkt_size(id, name);
+  }
+
+  void
+  copy_ctrlpkt(uint32_t id, const std::string& name, span<std::byte> d) const
+  {
+    m_elf.copy_ctrlpkt(id, name, to_aiebu(d));
+  }
 
   void
   for_each_ctrlpkt(uint32_t id,
                    const std::function<void(const std::string&, size_t)>& f) const
-  { m_elf.for_each_ctrlpkt(id, f); }
+  {
+    m_elf.for_each_ctrlpkt(id, f);
+  }
 
   // gen2plus: dump buffer
-  size_t get_dump_buf_size(uint32_t id) const { return m_elf.get_dump_buf_size(id); }
-  void   copy_dump_buf(uint32_t id, aiebu::detail::span<std::byte> d) const { m_elf.copy_dump_buf(id, d); }
+  size_t
+  get_dump_buf_size(uint32_t id) const
+  {
+    return m_elf.get_dump_buf_size(id);
+  }
+
+  void
+  copy_dump_buf(uint32_t id, span<std::byte> d) const
+  {
+    m_elf.copy_dump_buf(id, to_aiebu(d));
+  }
+
+private:
+  static aiebu::detail::span<std::byte>
+  to_aiebu(span<std::byte> d)
+  {
+    return {d.data(), d.size()};
+  }
 };
 
 } // namespace xrt
