@@ -139,6 +139,12 @@ XRT_CORE_COMMON_EXPORT
 void
 set_dtrace_control_file(xrt::run_impl* run_impl, const std::string& path);
 
+// Set dtrace control file for a run. json_format selects the output format
+// (true: JSON, false: Python) over Debug.dtrace_output_json_format.
+XRT_CORE_COMMON_EXPORT
+void
+set_dtrace_control_file(const xrt::run& run, const std::string& path, bool json_format);
+
 // Turn dtrace off for this run. XDP uses this when a run object is reused for
 // more inferences than were configured for profiling: passing an empty path to
 // set_dtrace_control_file would fall back to the config file instead.

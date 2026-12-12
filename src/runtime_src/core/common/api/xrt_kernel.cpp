@@ -2729,8 +2729,17 @@ public:
     cmd->pop_callback();
   }
 
+  // No format selects the config format, not an earlier run-level one: a
+  // caller that sets a new control file (e.g. XDP aie_dtrace at run start)
+  // owns the whole dtrace setup for the run.
   void
   set_dtrace_control_file(const std::string& path)
+  {
+    set_dtrace_control_file(path, xrt_core::config::get_dtrace_output_json_format());
+  }
+
+  void
+  set_dtrace_control_file(const std::string& path, bool json_format)
   {
     XRT_TRACE_POINT_SCOPE(xrt_run_set_dtrace_control_file);
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -2747,7 +2756,7 @@ public:
           "Cannot set dtrace control file: run has already been started and is "
           "still in progress");
 
-    xrt_core::module_int::set_dtrace_control_file(m_module, path);
+    xrt_core::module_int::set_dtrace_control_file(m_module, path, json_format);
     if (m_dpu_payload)
       xrt_core::module_int::fill_ert_dpu_data(m_module, m_dpu_payload);
 
@@ -4873,6 +4882,12 @@ void
 set_dtrace_control_file(xrt::run_impl* run_impl, const std::string& path)
 {
   run_impl->set_dtrace_control_file(path);
+}
+
+void
+set_dtrace_control_file(const xrt::run& run, const std::string& path, bool json_format)
+{
+  run.get_handle()->set_dtrace_control_file(path, json_format);
 }
 
 void
