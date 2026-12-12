@@ -9,6 +9,13 @@ VERSION=`grep '^VERSION_ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
 MAJOR=${VERSION%.*}
 ARCH=`uname -m`
 
+# WSL runs a kernel supplied by Microsoft ("...-microsoft-standard-WSL2"); no
+# distribution provides a matching kernel headers package for it.
+is_wsl()
+{
+    uname -r | grep -qi microsoft
+}
+
 usage()
 {
     echo "Usage: xrtdeps.sh [options]"
@@ -148,7 +155,9 @@ rh_package_list()
 
     fi
 
-    if [ $docker == 0 ]; then
+    # Kernel headers are needed to build the kernel driver (DKMS) for the running
+    # kernel, which does not apply to a WSL kernel (no headers package exists).
+    if [ $docker == 0 ] && ! is_wsl; then
         if [ $FLAVOR == "centos" ]; then
         # In CentOs kernel-devel and headers with $(uname -r) version
         # are not available always which causes xrtdeps to fail if we
@@ -232,7 +241,9 @@ ub_package_list()
      uuid-dev \
     )
 
-    if [ $docker == 0 ] && [ $sysroot == 0 ]; then
+    # Kernel headers are needed to build the kernel driver (DKMS) for the running
+    # kernel, which does not apply to a WSL kernel (no headers package exists).
+    if [ $docker == 0 ] && [ $sysroot == 0 ] && ! is_wsl; then
         UB_LIST+=(linux-headers-$(uname -r))
     fi
 
@@ -241,13 +252,8 @@ ub_package_list()
         UB_LIST+=( dmidecode )
     fi
 
-    # Use GCC8 on ARM64 Ubuntu as GCC7 randomly crashes with Internal Compiler Error on
-    # Travis CI ARM64 platform
-    if [ $ARCH == "aarch64" ]; then
-        UB_LIST+=( gcc-8 )
-        UB_LIST+=( g++-8 )
-    fi
-
+    # GCC 8 on ARM64 Ubuntu is added in install(), once the package index is
+    # updated, because it is not available on every release.
 }
 
 fd_package_list()
@@ -310,7 +316,9 @@ fd_package_list()
      zlib-static \
     )
 
-    if [ $docker == 0 ]; then
+    # Kernel headers are needed to build the kernel driver (DKMS) for the running
+    # kernel, which does not apply to a WSL kernel (no headers package exists).
+    if [ $docker == 0 ] && ! is_wsl; then
         FD_LIST+=(\
           kernel-devel-$(uname -r) \
           kernel-headers \
@@ -779,7 +787,13 @@ install_hip()
         elif [ $MAJOR -ge 23 ]; then
             # From Ubuntu 23.04 (lunar) onwards, a version of HIP devel tools is bundled--
             # https://packages.ubuntu.com/
-            apt-get install -y libamdhip64-dev
+            # Install it only if the package is available in the configured
+            # repositories for this architecture and release.
+            if apt-cache policy libamdhip64-dev | grep -q 'Candidate: [^(]'; then
+                apt-get install -y libamdhip64-dev
+            else
+                echo "libamdhip64-dev is not available for $ARCH on this release, skipping HIP"
+            fi
         else
             echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
             echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
@@ -799,7 +813,13 @@ install_hip()
         elif [ $MAJOR -ge 38 ]; then
             # From version 38 onwards, a version of HIP devel tools is bundled--
             # https://packages.fedoraproject.org/pkgs/rocclr/rocm-hip-devel/
-            dnf install -y $HIP_PKG
+            # Install it only if the package is available in the configured
+            # repositories for this architecture and release.
+            if dnf list --available $HIP_PKG > /dev/null 2>&1; then
+                dnf install -y $HIP_PKG
+            else
+                echo "$HIP_PKG is not available for $ARCH on this release, skipping HIP"
+            fi
         else
             echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
             echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
@@ -824,6 +844,13 @@ install()
 {
     if [ $FLAVOR == "ubuntu" ] || [ $FLAVOR == "debian" ] || [ $FLAVOR == "linuxmint" ]; then
         prep_ubuntu
+
+        # Use GCC8 on ARM64 Ubuntu as GCC7 randomly crashes with Internal Compiler Error on
+        # Travis CI ARM64 platform. Newer releases no longer have gcc-8 (and do not need
+        # it, their default compiler is newer), so only add it where it is available.
+        if [ $ARCH == "aarch64" ] && apt-cache show gcc-8 > /dev/null 2>&1; then
+            UB_LIST+=( gcc-8 g++-8 )
+        fi
 
         echo "Installing packages..."
         apt-get install -y "${UB_LIST[@]}"
