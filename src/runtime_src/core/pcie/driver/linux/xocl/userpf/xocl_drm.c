@@ -17,10 +17,13 @@
  */
 
 #include <linux/version.h>
-#if defined(__has_include)
-#if __has_include(<linux/pfn_t.h>)
+#if defined(RHEL_RELEASE_VERSION)
+#if RHEL_RELEASE_CODE < RHEL_RELEASE_VERSION(10, 3)
 #define XOCL_HAVE_PFN_T 1
 #endif
+#elif (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 5, 0)) && \
+      (LINUX_VERSION_CODE < KERNEL_VERSION(6, 17, 0))
+#define XOCL_HAVE_PFN_T 1
 #endif
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(3, 0, 0)
 #include <drm/drm_backport.h>
