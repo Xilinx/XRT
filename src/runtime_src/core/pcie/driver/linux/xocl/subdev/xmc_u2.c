@@ -1629,6 +1629,9 @@ static int get_temp_by_m_tag(struct xocl_xmc *xmc, char *m_tag)
 	if (!left_parentness || !right_parentness)
 		return ret;
 
+	if (digit_len < 0 || digit_len >= sizeof(temp))
+		return ret;
+
 	if (!strncmp(m_tag, "DDR", left_parentness-start) ||
 		!strncmp(m_tag, "bank", left_parentness-start)) {
 

@@ -537,6 +537,9 @@ static int mem_hbm_probe(struct platform_device *pdev)
 		left_parentness = strstr(mem_hbm->label.tag, "[");
 		right_parentness = strstr(mem_hbm->label.tag, "]");
 		digit_len = right_parentness-(1+left_parentness);
+		if (digit_len < 0 || digit_len >= sizeof(temp))
+			return -EINVAL;
+
 		strscpy(temp, left_parentness+1, digit_len + 1);
 
 		if (kstrtoint(temp, 10, &idx) != 0)

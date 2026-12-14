@@ -208,7 +208,8 @@ static int axigate_probe(struct platform_device *pdev)
 		len = p ? ((ulong)p - (ulong)res->name) :
 			sizeof(gate->ep_name) - 1;
 
-		strscpy(gate->ep_name, res->name, len + 1);
+		strscpy(gate->ep_name, res->name,
+			min_t(size_t, len + 1, sizeof(gate->ep_name)));
 	}
 
 	gate->base = ioremap_nocache(res->start,
