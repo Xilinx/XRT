@@ -358,7 +358,8 @@ static void set_vbnv_name(struct platform_device *pdev)
 	snprintf(sh_version, sizeof(sh_version), "%x", idcode);
 	memset(rom->header.VBNVName, 0, sizeof(rom->header.VBNVName));
 	strscpy(rom->header.VBNVName, AWS_F2_XDMA_SHELL_NAME, strlen(AWS_F2_XDMA_SHELL_NAME) + 1);
-	strscpy(&rom->header.VBNVName[32], sh_version, sizeof(sh_version));
+	/* Overwrite the version digits inside the name; no NUL terminator */
+	memcpy(&rom->header.VBNVName[32], sh_version, strnlen(sh_version, sizeof(sh_version) - 1));
 }
 
 static inline bool is_multi_rp(struct feature_rom *rom)
