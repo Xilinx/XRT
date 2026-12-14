@@ -116,6 +116,9 @@ namespace zynqaie {
 
     void
     set_aie_freq(uint64_t freq_hz)const override;
+
+    void*
+    get_aie_dev() override;
 #ifdef XRT_ENABLE_AIE
     std::shared_ptr<aie_array>
     get_aie_array_shared();
