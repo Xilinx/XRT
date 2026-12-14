@@ -1259,6 +1259,17 @@ get_uc_log()
   return value;
 }
 
+// datatype demand rank configuration.
+// Format: slash-separated groups ordered by ascending demand, separated by '<'.
+// Example: "INT2/INT4/INT8/INT16 < MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8"
+// When absent, XRT uses its built-in rank table.
+inline std::string
+get_datatype_rank()
+{
+  static std::string value = detail::get_string_value("Runtime.datatype_rank", "");
+  return value;
+}
+
 inline bool
 get_uc_log_bin_format()
 {

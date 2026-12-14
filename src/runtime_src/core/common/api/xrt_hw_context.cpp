@@ -35,6 +35,7 @@
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -104,33 +105,76 @@ to_cfg_type(const xrt::hw_context::cfg_param_type& cfg)
   return out;
 }
 
-// Demand rank for AIE datatype arbitration.
-// Rank 0 (low):     INT2/INT4/INT8/INT16                → 1108 MHz
-// Rank 1 (high):    MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8 → 1029 MHz
-// Rank 2 (unknown): all other datatypes treated high demanding datatype -> 1029 MHZ
-static int
-aie_datatype_demand_rank(aiebu::aie_datatype dt)
+// Name → aie_datatype enum, used when parsing xrt.ini datatype_rank config.
+static const std::map<std::string, aiebu::aie_datatype>&
+datatype_name_map()
 {
-  switch (dt) {
-  case aiebu::aie_datatype::INT2:
-  case aiebu::aie_datatype::INT4:
-  case aiebu::aie_datatype::INT8:
-  case aiebu::aie_datatype::INT16:
-    return 0;
-  case aiebu::aie_datatype::MXINT8:
-  case aiebu::aie_datatype::MXFP4:
-  case aiebu::aie_datatype::MXFP6:
-  case aiebu::aie_datatype::MXFP8:
-  case aiebu::aie_datatype::BF16:
-  case aiebu::aie_datatype::FP8:
-    return 1;
-  default:
-    return 2; // unknown: treat as highest demand (conservative)
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables) -- intentional static
+  static const std::map<std::string, aiebu::aie_datatype> m = {
+    {"UNDEFINED", aiebu::aie_datatype::UNDEFINED},
+    {"INT1",      aiebu::aie_datatype::INT1},
+    {"INT2",      aiebu::aie_datatype::INT2},
+    {"INT4",      aiebu::aie_datatype::INT4},
+    {"INT8",      aiebu::aie_datatype::INT8},
+    {"INT16",     aiebu::aie_datatype::INT16},
+    {"INT32",     aiebu::aie_datatype::INT32},
+    {"FP8",       aiebu::aie_datatype::FP8},
+    {"BF16",      aiebu::aie_datatype::BF16},
+    {"BFLOAT16",  aiebu::aie_datatype::BF16},
+    {"FP16",      aiebu::aie_datatype::FP16},
+    {"FLOAT16",   aiebu::aie_datatype::FP16},
+    {"FP32",      aiebu::aie_datatype::FP32},
+    {"FLOAT",     aiebu::aie_datatype::FP32},
+    {"MXINT8",    aiebu::aie_datatype::MXINT8},
+    {"BFP16",     aiebu::aie_datatype::BFP16},
+    {"MXFP4",     aiebu::aie_datatype::MXFP4},
+    {"MXFP6",     aiebu::aie_datatype::MXFP6},
+    {"MXFP8",     aiebu::aie_datatype::MXFP8},
+    {"MX4",       aiebu::aie_datatype::MX4},
+    {"MX6",       aiebu::aie_datatype::MX6},
+    {"MX9",       aiebu::aie_datatype::MX9},
+  };
+  return m;
+}
+
+// Parse the xrt.ini "Runtime.datatype_rank" string into a datatype→rank map.
+// Example: "INT2/INT4/INT8/INT16 < MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8"
+// Unrecognized names are silently ignored.  Returns empty map if cfg is empty.
+static std::map<aiebu::aie_datatype, int>
+parse_datatype_rank_config(const std::string& cfg)
+{
+  std::map<aiebu::aie_datatype, int> ranks;
+  if (cfg.empty())
+    return ranks;
+
+  const auto& name_map = datatype_name_map();
+  std::istringstream groups_stream(cfg);
+  std::string group;
+  int rank = 0;
+  while (std::getline(groups_stream, group, '<')) {
+    std::istringstream names_stream(group);
+    std::string token;
+    while (std::getline(names_stream, token, '/')) {
+      auto first = token.find_first_not_of(" \t");
+      auto last  = token.find_last_not_of(" \t");
+      if (first == std::string::npos)
+        continue;
+      auto name = token.substr(first, last - first + 1);
+      std::transform(name.begin(), name.end(), name.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+      auto it = name_map.find(name);
+      if (it != name_map.end())
+        ranks.insert_or_assign(it->second, rank); // last occurrence wins if duplicate
+    }
+    ++rank;
   }
+  return ranks;
 }
 
 // Inject the most demanding datatype QoS hint into cfg.
-// Returns the demand rank of the injected datatype, or -1 when datatypes is empty.
+// When xrt.ini "Runtime.datatype_rank" is absent the built-in rank map is used:
+// rank 0 = INT2/INT4/INT8/INT16, rank 1 = MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8., rank 2 = missing/default
+// Returns the demand rank of the injected datatype, or -1 when no hint is injected.
 static int
 inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
                      const std::vector<aiebu::aie_datatype>& datatypes)
@@ -138,12 +182,40 @@ inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
   if (datatypes.empty())
     return -1;
 
-  auto it = std::max_element(datatypes.begin(), datatypes.end(),
-    [](aiebu::aie_datatype a, aiebu::aie_datatype b) {
-      return aie_datatype_demand_rank(a) < aie_datatype_demand_rank(b);
-    });
-  cfg.insert_or_assign("datatype", static_cast<uint32_t>(*it));
-  return aie_datatype_demand_rank(*it);
+  // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+  static const std::map<aiebu::aie_datatype, int> default_ranks = {
+    {aiebu::aie_datatype::INT2,   0},
+    {aiebu::aie_datatype::INT4,   0},
+    {aiebu::aie_datatype::INT8,   0},
+    {aiebu::aie_datatype::INT16,  0},
+    {aiebu::aie_datatype::MXINT8, 1},
+    {aiebu::aie_datatype::MXFP4,  1},
+    {aiebu::aie_datatype::MXFP6,  1},
+    {aiebu::aie_datatype::MXFP8,  1},
+    {aiebu::aie_datatype::BF16,   1},
+    {aiebu::aie_datatype::FP8,    1},
+  };
+
+  // Parse xrt.ini config once; empty string → use built-in map.
+  static const auto ini_ranks = parse_datatype_rank_config(
+      xrt_core::config::get_datatype_rank());
+
+  const auto& ranks = ini_ranks.empty() ? default_ranks : ini_ranks;
+  constexpr int other_datatype_rank = 2; // datatypes absent from active map: treat as high demand
+
+  int best_rank = -1;
+  aiebu::aie_datatype best_dt = datatypes.front();
+  for (const auto& dt : datatypes) {
+    auto it = ranks.find(dt);
+    int r = (it != ranks.end()) ? it->second : other_datatype_rank;
+    if (r > best_rank) {
+      best_rank = r;
+      best_dt = dt;
+    }
+  }
+
+  cfg.insert_or_assign("datatype", static_cast<uint32_t>(best_dt));
+  return best_rank;
 }
 
 } // namespace
