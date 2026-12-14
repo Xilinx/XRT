@@ -755,7 +755,9 @@ static int get_header_from_iomem(struct feature_rom *rom)
  			 */
 			memset(rom->header.EntryPointString, 0,
 				sizeof(rom->header.EntryPointString));
-			strscpy(rom->header.EntryPointString, "xlnx", sizeof("xlnx"));
+			/* Not NUL terminated, so memcpy rather than strscpy */
+			memcpy(rom->header.EntryPointString, "xlnx",
+				sizeof(rom->header.EntryPointString));
 			memset(rom->header.FPGAPartName, 0,
 				sizeof(rom->header.FPGAPartName));
 			strscpy(rom->header.FPGAPartName, "AWS VU9P", sizeof("AWS VU9P"));
