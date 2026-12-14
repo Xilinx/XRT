@@ -11,6 +11,27 @@ natural owner of all ELF knowledge long-term.
 This spec describes the phased migration from "XRT owns the ELF representation"
 to "AIEBU owns the ELF representation and XRT wraps it."
 
+### Terms
+
+**Group, group index (`grp_idx`), control-code id (`ctrl_code_id`).**  An ELF can
+hold several independent sets of control code, called groups, typically one per
+kernel instance (`kernel:instance`).  Each group has its own sections (control
+text, control packets, preemption buffers) and its own relocations, and every
+section belongs to exactly one group.  The group index identifies a group.
+AIEBU calls it `grp_idx` in places and XRT calls it `ctrl_code_id`; they are the
+same number.
+
+- Get it from a kernel name with `aiebu::elf::get_ctrlcode_id("kernel:instance")`.
+  A bare kernel name works when the kernel has a single instance.
+- Older ELFs without `.group` sections hold one anonymous control code.  Its index
+  is the constant `UINT32_MAX` (`no_ctrl_code_id` in XRT), obtained by passing an
+  empty name.
+- Relocations are filed per group, so the same argument name in two groups is two
+  different relocations.  An `aiebu::patch_context` is built for one group and
+  sees only that group's relocations.
+- It is not an argument's *position* (`arg_index`), which is that argument's place
+  in the kernel's argument list and is only a fallback way to find a relocation.
+
 ---
 
 ## Guiding Principles
@@ -954,7 +975,8 @@ struct patch_result {
   patch_range_view ranges;  // bytes written; may be empty (zero-mask scalar_32bit)
 };
 
-// patch_context — per-run-instance patching state for one ctrl_code_id/grp_idx.
+// patch_context — per-run-instance patching state for one group: grp_idx, also
+// called ctrl_code_id (see "Terms" in the Background).
 //
 // Created once per module_run at construction time, held by value (not
 // std::unique_ptr -- see "One patch_context per run" above).
