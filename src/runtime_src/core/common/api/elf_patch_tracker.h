@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace xrt_core::elf_patcher {
+namespace xrt_core::elf_int {
 
 // Tracks which relocations of one ctrl-code group a run has patched, so a run
 // can tell whether every one has been.  Relocations are identified by their
@@ -123,6 +123,6 @@ sync_patch_ranges(Bo& bo, const Ranges& ranges, bool first_patch, bool& needs_fu
   on_patched();
 }
 
-} // namespace xrt_core::elf_patcher
+} // namespace xrt_core::elf_int
 
 #endif
