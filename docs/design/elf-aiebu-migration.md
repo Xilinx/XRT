@@ -40,7 +40,10 @@ same number.
   throughout all phases.
 - **`elf_impl` stays** — it is too widely referenced inside XRT to remove in
   phase 1; it becomes a thin delegation shell rather than the ELF parsing core.
-- **No ELFIO in XRT** is the measurable exit criterion for phase 1.
+- **No ELFIO use in XRT source** is the measurable exit criterion for phase 1: no
+  XRT code includes an ELFIO header.  The bundled ELFIO submodule stays only
+  because it also provides ARIO, which `core/common/archive.cpp` uses (see
+  Step 1.4).
 - **Incremental** — each step compiles and passes tests independently.
 
 ---
@@ -618,19 +621,35 @@ in `elf_int.h`.
 
 ---
 
-### Step 1.4 — Remove XRT's bundled ELFIO copy
+### Step 1.4 — Remove XRT's bundled ELFIO include paths (the submodule stays, for ARIO)
 
-**Where:** CMakeLists files, XRT's ELFIO source tree
+**Where:** CMakeLists files
 
-With no remaining `#include <elfio/elfio.hpp>` in XRT, the bundled ELFIO copy
-can be removed from the XRT source tree.  AIEBU's own ELFIO copy is the sole
-remaining instance.
+With no remaining `#include <elfio/elfio.hpp>` in XRT, no XRT target needs ELFIO's
+headers on its include path, and AIEBU's own ELFIO copy is the only ELFIO that
+ELF services come from.
 
-Check that no CMakeLists target in XRT adds XRT's ELFIO include path.  Remove
-the XRT ELFIO source directory.
+The bundled copy itself (the `src/runtime_src/core/common/elf` submodule)
+**cannot be removed from XRT yet.**  It also holds ARIO, a single-header reader
+for `ar` archives, and `core/common/archive.cpp` includes `<ario/ario.hpp>`.
+That file is part of `core_common_library_objects` and is used by the `xrt-smi`
+test runner (`core/tools/common/TestRunner.cpp`).  So:
 
-**Exit criterion:** XRT source tree contains no copy of ELFIO.  AIEBU source
-tree retains its copy and XRT links against AIEBU to get ELF services.
+- Remove the ELFIO include path from every target except the one that builds
+  `archive.cpp` (`core_common_library_objects`, in `core/common/CMakeLists.txt`):
+  that is `core/common/api`, `core/common/runner`, `core/common/xdp`,
+  `runtime_src/hip/api` and the four xdp plugins (`aie_halt`, `aie_profile`,
+  `aie_trace`, `aie_dtrace`).  Checked by compiling every XRT translation unit
+  that lists the path without it: all build except `archive.cpp`.
+- Keep the submodule, and the include path for `core_common_library_objects`.
+- Dropping the submodule later needs a replacement for ARIO: vendor
+  `ario/ario.hpp` (one header; check its licence) or use another `ar` reader.
+  That is outside this migration.
+
+**Exit criterion:** no XRT target except the one that builds `archive.cpp` has the
+ELFIO include path.  No XRT source includes an ELFIO header.  The submodule
+remains, for ARIO.  AIEBU keeps its own ELFIO copy and XRT links against AIEBU to
+get ELF services.
 
 ---
 
@@ -646,7 +665,7 @@ tree retains its copy and XRT links against AIEBU to get ELF services.
 | `xdp/.../aie_profile/ve2/elf_helper.cpp` | Same |
 | `core/common/api/xrt_kernel.cpp` | Replace `AIEDebug(get_elfio())` with `AIEDebug(get_aiebu_elf())` |
 | AIEBU: `aiebu/src/cpp/aiebu_debug.h/.cpp` | Change `AIEDebug` constructor to accept `const aiebu::elf&` |
-| CMakeLists (XRT) | Remove XRT ELFIO include paths and source dir |
+| CMakeLists (XRT) | Remove the ELFIO include path from targets that do not build `archive.cpp`; the ELFIO submodule stays for ARIO (Step 1.4) |
 
 `xrt_module.cpp`, `module_int.h`, `xrt_hw_context.cpp`, `xrt_kernel.cpp`
 (other than the `AIEDebug` line), and all xdp profiling code that references
@@ -1731,24 +1750,38 @@ must pass before the Step 2.1c gate:
 
 **Step 2.1d — Delete `elf_patcher.h` and `elf_patcher.cpp`** from XRT.
 
+Checked against the code after the 2.1c cutover, by compiling with both files
+removed: `symbol_patcher`, `patcher_config`, `patch_config`, `patch_state`,
+`symbol_type`, `generate_key_string()` and `required_patch_bytes()` have no
+remaining users, which is nearly all of the two files.  Four things are still
+used and move first (see the checklist).
+
 Checklist:
-- **Move `xrt_core::elf_patcher::buf_type`** (and `section_names`,
-  `get_section_name()`) from `elf_patcher.h` to a new surviving header (e.g.,
-  `elf_patch_types.h` in `namespace xrt_core::elf_patcher`) before deleting
-  `elf_patcher.h`.  The `module_int.h` exported signatures take this type;
-  they cannot be changed without breaking the shim ABI.  Add `static_assert`
-  checks that `aiebu::buf_type` values match `xrt_core::elf_patcher::buf_type`
-  values (identical to the approach in §2.3 for the platform enum).
-- **Migrate** (do not simply delete) the `get_patch_buf_size()` and `patch()`
-  shim entry points in `module_int.h:50-72`.  These are `XRT_CORE_COMMON_EXPORT`
-  APIs with downstream shim callers.  Rewrite their implementations to call
-  `patch_context` internally (see wrapper pseudocode in exception semantics above),
-  keeping the same declarations.  Land the downstream caller migration in the same
-  commit as the cutover so the ABI is never broken.
-- Migrate `patch_symbol_raw` at `xrt_module.cpp:1519` (the implementation of
-  the `module_int::patch()` overload) to call `patch_context::patch_raw()`.
+- **No `xrt_core::elf_patcher` namespace is kept.**  Use `aiebu::elf::buf_type`
+  directly, so there is one enum and the ten `static_assert`s and `to_aiebu()`
+  cast go away.  `module_int.h` signatures take `aiebu::elf::buf_type`; the
+  XRT-MCDM shim test, which spells `xrt_core::elf_patcher::buf_type`, must adopt it
+  when it moves to a newer XRT (the underlying type changes from `int` to
+  `uint32_t`, so rebuild it together with XRT).
+- **Three helpers move into `xrt_module.cpp`** (anonymous namespace), their only
+  user: `section_names` with `get_section_name()` (the debug log),
+  `get_symbol_name_from_section_name()` (ctrlpkt buffer creation) and
+  `get_ddr_aie_addr_offset()` (the DDR bias passed to `patch_context`; no longer
+  needs to be inline).
+- **`elf_patch_tracker.h`** moves from `xrt_core::elf_patcher` to
+  `xrt_core::elf_int`.
+- **Update the includes:** drop `elf_patcher.h` from `elf_int.h`, `xrt_module.cpp`
+  and `xrt_elf.cpp`.
 - Remove `elf_patcher.cpp` from the source list in
-  `src/runtime_src/core/common/api/CMakeLists.txt:5`.
+  `src/runtime_src/core/common/api/CMakeLists.txt`.
+- **Keep** the `get_patch_buf_size()` and `patch()` shim entry points in
+  `module_int.h`.  They are `XRT_CORE_COMMON_EXPORT` APIs with a downstream
+  caller: the XRT-MCDM shim test (`tests/mcdm/shim_test/exec_buf.h`) calls
+  `module_int::patch()`.  Their implementation already calls
+  `patch_context::patch_raw()` (done in 2.1c), so nothing is left to migrate.  That
+  test uses an older four-argument form the current header no longer has, and its
+  XRT pin predates this work; it must adopt the current signature when it moves to
+  a newer XRT, whatever happens here.
 - Remove `get_patch_points()` and `clear_patch_points()` from `aiebu::elf`.
 - Remove the `AIEBU_PATCH_CONTEXT` CMake option from AIEBU and from XRT's
   `core/common/CMakeLists.txt`; the relocation table is then always built.  Until
@@ -1764,6 +1797,13 @@ Checklist:
   `test_pdi_symbols_crosscheck()`.  The last compares `get_pdi_symbols()` with the
   PDI patch points, so it needs rewriting against something else, not just
   removing.  They only run in a build with the option off.
+- Update the AIEBU comments that name XRT's `elf_patcher` once it is gone: in
+  `elf.h` (the `symbol_type` and `generate_key_string` mentions), in
+  `elf_reader.cpp` (the `generate_key_string` mention and "matching
+  `xrt_core::elf_patcher` convention") and in `patch_context_test.cpp` (the
+  oracle comment).  The mentions of `buf_type` and
+  `get_symbol_name_from_section_name` stay correct, since both remain in that
+  namespace.
 
 **Exit criterion:** `elf_patcher.h` does not exist in XRT.  `get_patch_points()`
 does not exist in `aiebu::elf`.  All existing module tests pass.
