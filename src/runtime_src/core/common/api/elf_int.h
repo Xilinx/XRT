@@ -13,7 +13,6 @@
 #include "core/include/xrt/detail/span.h"
 #include "core/include/xrt/experimental/xrt_elf.h"
 #include "core/include/xrt/xrt_bo.h"
-#include "elf_patcher.h"
 
 #include "ert.h"
 

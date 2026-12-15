@@ -2,7 +2,6 @@
 # Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights reserved.
 add_library(core_common_api_library_objects OBJECT
   context_mgr.cpp
-  elf_patcher.cpp
   hw_queue.cpp
   native_profile.cpp
   xrt_bo.cpp
@@ -27,5 +26,4 @@ add_library(core_common_api_library_objects OBJECT
 target_include_directories(core_common_api_library_objects
   PRIVATE
   ${XRT_SOURCE_DIR}/runtime_src
-  ${XRT_SOURCE_DIR}/runtime_src/core/common/elf
   )

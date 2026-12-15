@@ -21,7 +21,6 @@
 #include "elf_int.h"
 #include "hw_context_int.h"
 #include "module_int.h"
-#include "elf_patcher.h"
 #include "elf_patch_tracker.h"
 #include "core/common/aiebu/src/cpp/include/aiebu/patch_context.h"
 #include "core/common/debug.h"
@@ -74,6 +73,56 @@ dump_bo(xrt::bo& bo, const std::string& filename)
 
   auto buf = bo.map<char*>();
   ofs.write(buf, static_cast<std::streamsize>(bo.size()));
+}
+
+// Section name pattern of a buffer type, used only for the debug log.
+std::string_view
+get_section_name(aiebu::elf::buf_type type)
+{
+  // Coupled to aiebu::elf::buf_type: entries must be in the enum's order and
+  // have one entry per value.  The count is checked at compile time, but a
+  // reordered or renamed enum value is not detected, so keep this in sync
+  // with aiebu when buf_type changes.
+  static constexpr std::array<std::string_view, static_cast<size_t>(aiebu::elf::buf_type::buf_type_count)>
+  section_names = {
+    ".ctrltext",        // ctrltext
+    ".ctrldata",        // ctrldata
+    ".preempt_save",    // preempt_save
+    ".preempt_restore", // preempt_restore
+    ".pdi",             // pdi
+    ".ctrlpkt.pm",      // ctrlpkt_pm
+    ".pad",             // pad
+    ".dump",            // dump
+    ".ctrlpkt"          // ctrlpkt
+  };
+
+  return section_names[static_cast<size_t>(type)];
+}
+
+// Symbol name is the section name without the grp idx,
+// if sec name is .ctrlpkt-57.grp_idx then sym name is .ctrlpkt-57
+std::string
+get_symbol_name_from_section_name(const std::string& section_name)
+{
+  auto dot_pos = section_name.rfind('.');
+  return (dot_pos != std::string::npos && dot_pos > 0)
+      ? section_name.substr(0, dot_pos)
+      : section_name;
+}
+
+// DDR address offset added to buffer addresses when patching AIE shim DMA
+uint64_t
+get_ddr_aie_addr_offset()
+{
+  constexpr uint64_t ddr_aie_addr_offset = 0x80000000;
+#ifndef _WIN32
+  // On NPU3 emulation platform there is no DDR offset needed for AIE shim tile
+  static const char* xemtarget = std::getenv("XCL_EMULATION_DEVICE_TARGET"); // NOLINT
+  static const bool is_npu3_snl = xemtarget && (std::strcmp(xemtarget, "npu3_snl") == 0);
+  if (is_npu3_snl)
+    return 0;
+#endif
+  return ddr_aie_addr_offset;
 }
 } // namespace
 
@@ -184,7 +233,7 @@ public:
 
   // Get patch buffer size based on buffer type
   virtual size_t
-  get_patch_buf_size(xrt_core::elf_patcher::buf_type) const
+  get_patch_buf_size(aiebu::elf::buf_type) const
   {
     throw std::runtime_error("Not supported");
   }
@@ -193,23 +242,11 @@ public:
   // It is used with internal test cases that verifies shim functionality.
   virtual void
   patch(uint8_t*, size_t, const std::vector<std::pair<std::string, uint64_t>>*,
-        xrt_core::elf_patcher::buf_type)
+        aiebu::elf::buf_type)
   {
     throw std::runtime_error("Not supported");
   }
 };
-
-// The two buffer type enums are converted with a cast, so their values must agree.
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::ctrltext) == static_cast<uint32_t>(aiebu::elf::buf_type::ctrltext));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::ctrldata) == static_cast<uint32_t>(aiebu::elf::buf_type::ctrldata));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::preempt_save) == static_cast<uint32_t>(aiebu::elf::buf_type::preempt_save));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::preempt_restore) == static_cast<uint32_t>(aiebu::elf::buf_type::preempt_restore));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::pdi) == static_cast<uint32_t>(aiebu::elf::buf_type::pdi));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::ctrlpkt_pm) == static_cast<uint32_t>(aiebu::elf::buf_type::ctrlpkt_pm));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::pad) == static_cast<uint32_t>(aiebu::elf::buf_type::pad));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::dump) == static_cast<uint32_t>(aiebu::elf::buf_type::dump));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::ctrlpkt) == static_cast<uint32_t>(aiebu::elf::buf_type::ctrlpkt));
-static_assert(static_cast<uint32_t>(xrt_core::elf_patcher::buf_type::buf_type_count) == static_cast<uint32_t>(aiebu::elf::buf_type::buf_type_count));
 
 // module that is associated with a hardware context
 // created during xrt::run object creation
@@ -273,12 +310,6 @@ protected:
     return m_id;
   }
 
-  static aiebu::elf::buf_type
-  to_aiebu(xrt_core::elf_patcher::buf_type type)
-  {
-    return static_cast<aiebu::elf::buf_type>(type);
-  }
-
   // Called when a relocation's patch has reached the device (note_patched), or
   // when that waits for the next full upload (note_pending).  Only the Gen2+
   // module run tracks completion.
@@ -309,7 +340,7 @@ protected:
   void
   sync_patched(xrt::bo& bo, aiebu::reloc_id id, const aiebu::patch_result& result)
   {
-    xrt_core::elf_patcher::sync_patch_ranges(
+    xrt_core::elf_int::sync_patch_ranges(
         bo, result.ranges, m_first_patch, m_needs_full_resync,
         [&] {
           note_patched(id);
@@ -320,12 +351,12 @@ protected:
   }
 
   void
-  log_patch(xrt_core::elf_patcher::buf_type type, std::string_view arg,
+  log_patch(aiebu::elf::buf_type type, std::string_view arg,
             std::optional<uint32_t> index, std::string_view section_id, uint64_t value)
   {
-    auto by_index = !m_patch_ctx.find(arg, std::nullopt, to_aiebu(type), section_id);
+    auto by_index = !m_patch_ctx.find(arg, std::nullopt, type, section_id);
     std::stringstream ss;
-    ss << "Patched " << xrt_core::elf_patcher::get_section_name(type);
+    ss << "Patched " << get_section_name(type);
     if (by_index)
       ss << " using argument index " << *index;
     else
@@ -340,11 +371,11 @@ protected:
   // trying one argument against several candidate buffers stays cheap.
   // section_id names the ctrlpkt section for ctrlpkt buffers, empty otherwise.
   bool
-  patch_helper(xrt::bo& bo, uint64_t value, xrt_core::elf_patcher::buf_type type,
+  patch_helper(xrt::bo& bo, uint64_t value, aiebu::elf::buf_type type,
                std::string_view arg, std::optional<uint32_t> index,
                bool is_arg = true, std::string_view section_id = {})
   {
-    auto id = m_patch_ctx.find(arg, index, to_aiebu(type), section_id);
+    auto id = m_patch_ctx.find(arg, index, type, section_id);
     if (!id)
       return false;
 
@@ -364,7 +395,7 @@ public:
     , m_hwctx(std::move(hw_context))
     , m_ctrl_code_id(id)
     , m_patch_ctx(m_elf_impl->get_aiebu_elf(), m_ctrl_code_id,
-                  xrt_core::elf_patcher::get_ddr_aie_addr_offset())
+                  get_ddr_aie_addr_offset())
   {
     if (xrt_core::config::get_xrt_debug()) {
       m_debug_mode.debug_flags.dump_control_codes = xrt_core::config::get_feature_toggle("Debug.dump_control_codes");
@@ -520,10 +551,10 @@ class module_run_aie_gen2 : public module_run
         throw std::runtime_error("Failed to get scratchpad buffer from context\n");
 
       patch_helper(m_preempt_save_bo, scratchpad_mem.address(),
-                   xrt_core::elf_patcher::buf_type::preempt_save, Scratch_Pad_Mem_Symbol,
+                   aiebu::elf::buf_type::preempt_save, Scratch_Pad_Mem_Symbol,
                    std::nullopt, false);
       patch_helper(m_preempt_restore_bo, scratchpad_mem.address(),
-                   xrt_core::elf_patcher::buf_type::preempt_restore, Scratch_Pad_Mem_Symbol,
+                   aiebu::elf::buf_type::preempt_restore, Scratch_Pad_Mem_Symbol,
                    std::nullopt, false);
 
       if (is_dump_preemption_codes()) {
@@ -543,7 +574,7 @@ class module_run_aie_gen2 : public module_run
     if (ctrl_scratch_sz > 0) {
       m_ctrl_scratch_pad_mem = xbi::create_bo(m_hwctx, ctrl_scratch_sz, xbi::use_type::ctrl_scratch_pad);
       patch_helper(m_instr_bo, m_ctrl_scratch_pad_mem.address(),
-                   xrt_core::elf_patcher::buf_type::ctrltext, Control_ScratchPad_Symbol,
+                   aiebu::elf::buf_type::ctrltext, Control_ScratchPad_Symbol,
                    std::nullopt, false);
     }
 
@@ -563,14 +594,14 @@ class module_run_aie_gen2 : public module_run
       pdi_bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
       auto [it, inserted] = m_pdi_bo_map.emplace(symbol, std::move(pdi_bo));
       patch_helper(m_instr_bo, it->second.address(),
-                   xrt_core::elf_patcher::buf_type::ctrltext, symbol, std::nullopt, false);
+                   aiebu::elf::buf_type::ctrltext, symbol, std::nullopt, false);
     }
 
     // Step 5: if a control-packet BO was provided by the caller, patch its
     // device address into the instruction buffer so the firmware can locate it.
     if (m_ctrlpkt_bo)
       patch_helper(m_instr_bo, m_ctrlpkt_bo.address(),
-                   xrt_core::elf_patcher::buf_type::ctrltext, Control_Packet_Symbol,
+                   aiebu::elf::buf_type::ctrltext, Control_Packet_Symbol,
                    std::nullopt, false);
 
     // Step 6: patch the address of each preemption ctrl-pkt BO into the
@@ -582,7 +613,7 @@ class module_run_aie_gen2 : public module_run
         throw std::runtime_error("Unable to find ctrlpkt pm buffer for symbol " + dynsym);
 
       patch_helper(m_instr_bo, bo_itr->second.address(),
-                   xrt_core::elf_patcher::buf_type::ctrltext, dynsym, std::nullopt, false);
+                   aiebu::elf::buf_type::ctrltext, dynsym, std::nullopt, false);
     }
 
     XRT_DEBUGF("<- module_run_aie_gen2::create_instruction_buf()\n");
@@ -651,11 +682,11 @@ public:
 
     // patch control-packet buffer
     if (m_ctrlpkt_bo)
-      patch_helper(m_ctrlpkt_bo, value, xrt_core::elf_patcher::buf_type::ctrldata, argnm, position);
+      patch_helper(m_ctrlpkt_bo, value, aiebu::elf::buf_type::ctrldata, argnm, position);
 
     // patch instruction buffer
     if (m_instr_bo)
-      patch_helper(m_instr_bo, value, xrt_core::elf_patcher::buf_type::ctrltext, argnm, position);
+      patch_helper(m_instr_bo, value, aiebu::elf::buf_type::ctrltext, argnm, position);
   }
 
   // Upload whole buffers: on the first run, and after a failed sync left some
@@ -776,7 +807,7 @@ class module_run_aie_gen2_plus : public module_run
 
   // Which relocations of this group have been patched.  Only Gen2+ refuses to
   // submit until all are, so Gen2 keeps no such state.
-  xrt_core::elf_patcher::completion_tracker m_tracker;
+  xrt_core::elf_int::completion_tracker m_tracker;
 
   void
   note_patched(aiebu::reloc_id id) override
@@ -979,7 +1010,7 @@ class module_run_aie_gen2_plus : public module_run
 
       auto& entry = m_ctrlpkt_bos[name];
       entry.bo = xbi::create_bo(m_hwctx, sz, xbi::use_type::ctrlpkt);
-      entry.section_id = xrt_core::elf_patcher::get_symbol_name_from_section_name(name);
+      entry.section_id = get_symbol_name_from_section_name(name);
       m_elf_impl->copy_ctrlpkt(m_ctrl_code_id, name, {entry.bo.map<std::byte*>(), sz});
       entry.bo.sync(XCL_BO_SYNC_BO_TO_DEVICE);
     });
@@ -1025,7 +1056,7 @@ class module_run_aie_gen2_plus : public module_run
     size_t offset = 0;
     for (uint32_t i = 0; i < ncols; ++i) {
       auto sym_name = std::string(Control_Code_Symbol) + "-" + std::to_string(i);
-      patch_helper(m_buffer, m_buffer.address() + offset, xrt_core::elf_patcher::buf_type::ctrltext,
+      patch_helper(m_buffer, m_buffer.address() + offset, aiebu::elf::buf_type::ctrltext,
                    sym_name, std::nullopt, false);
 
       offset += m_elf_impl->get_ctrlcode_col_size(m_ctrl_code_id, i);
@@ -1045,16 +1076,16 @@ class module_run_aie_gen2_plus : public module_run
     // address into m_buffer so the firmware can find the control packets.
     for (auto& [name, entry] : m_ctrlpkt_bos) {
       if (scratchpad_mem)
-        patch_helper(entry.bo, scratchpad_mem.address(), xrt_core::elf_patcher::buf_type::ctrlpkt,
+        patch_helper(entry.bo, scratchpad_mem.address(), aiebu::elf::buf_type::ctrlpkt,
                      Scratch_Pad_Mem_Symbol, std::nullopt, false, entry.section_id);
 
-      patch_helper(m_buffer, entry.bo.address(), xrt_core::elf_patcher::buf_type::ctrltext,
+      patch_helper(m_buffer, entry.bo.address(), aiebu::elf::buf_type::ctrltext,
                    entry.section_id, std::nullopt, false);
     }
 
     // Patch the scratchpad address into m_buffer itself (ctrltext side).
     if (scratchpad_mem)
-      patch_helper(m_buffer, scratchpad_mem.address(), xrt_core::elf_patcher::buf_type::ctrltext,
+      patch_helper(m_buffer, scratchpad_mem.address(), aiebu::elf::buf_type::ctrltext,
                    Scratch_Pad_Mem_Symbol, std::nullopt, false);
   }
 
@@ -1175,7 +1206,7 @@ public:
   void
   patch(const std::string& argnm, size_t index, uint64_t value) override
   {
-    using xrt_core::elf_patcher::buf_type;
+    using buf_type = aiebu::elf::buf_type;
     auto position = static_cast<uint32_t>(index);
 
     // patch instruction buffer
@@ -1448,7 +1479,7 @@ get_ctrl_scratchpad_bo(const xrt::module& module)
 }
 
 size_t
-get_patch_buf_size(const xrt::module& module, xrt_core::elf_patcher::buf_type type,
+get_patch_buf_size(const xrt::module& module, aiebu::elf::buf_type type,
                    uint32_t ctrl_code_id)
 {
   valid_or_error(module);
@@ -1457,13 +1488,13 @@ get_patch_buf_size(const xrt::module& module, xrt_core::elf_patcher::buf_type ty
 
   if (platform == xrt::elf::platform::aie2p) {
     switch (type) {
-    case xrt_core::elf_patcher::buf_type::ctrltext:
+    case aiebu::elf::buf_type::ctrltext:
       return elf_hdl->get_instr_buf_size(ctrl_code_id);
-    case xrt_core::elf_patcher::buf_type::ctrldata:
+    case aiebu::elf::buf_type::ctrldata:
       return elf_hdl->get_ctrl_packet_size(ctrl_code_id);
-    case xrt_core::elf_patcher::buf_type::preempt_save:
+    case aiebu::elf::buf_type::preempt_save:
       return elf_hdl->get_preempt_save_size(ctrl_code_id);
-    case xrt_core::elf_patcher::buf_type::preempt_restore:
+    case aiebu::elf::buf_type::preempt_restore:
       return elf_hdl->get_preempt_restore_size(ctrl_code_id);
     default:
       throw std::runtime_error("Unknown buffer type passed");
@@ -1471,7 +1502,7 @@ get_patch_buf_size(const xrt::module& module, xrt_core::elf_patcher::buf_type ty
   }
 
   // gen2plus: only ctrltext (single column) supported
-  if (type != xrt_core::elf_patcher::buf_type::ctrltext)
+  if (type != aiebu::elf::buf_type::ctrltext)
     throw std::runtime_error("Info of given buffer type not available");
 
   auto ncols = elf_hdl->get_column_count(ctrl_code_id);
@@ -1492,7 +1523,7 @@ get_patch_buf_size(const xrt::module& module, xrt_core::elf_patcher::buf_type ty
 void
 patch(const xrt::module& module, uint8_t* ibuf, size_t sz,
       const std::vector<std::pair<std::string, uint64_t>>* args,
-      xrt_core::elf_patcher::buf_type type, uint32_t ctrl_code_id)
+      aiebu::elf::buf_type type, uint32_t ctrl_code_id)
 {
   valid_or_error(module);
   auto elf_hdl = module.get_handle()->get_elf_handle();
@@ -1502,28 +1533,28 @@ patch(const xrt::module& module, uint8_t* ibuf, size_t sz,
   size_t buf_sz = 0;
   if (platform == xrt::elf::platform::aie2p) {
     switch (type) {
-    case xrt_core::elf_patcher::buf_type::ctrltext:
+    case aiebu::elf::buf_type::ctrltext:
       buf_sz = elf_hdl->get_instr_buf_size(ctrl_code_id);
       if (sz < buf_sz)
         throw std::runtime_error{"Control code buffer passed in is too small"};
 
       elf_hdl->copy_instr_buf(ctrl_code_id, {reinterpret_cast<std::byte*>(ibuf), buf_sz});
       break;
-    case xrt_core::elf_patcher::buf_type::ctrldata:
+    case aiebu::elf::buf_type::ctrldata:
       buf_sz = elf_hdl->get_ctrl_packet_size(ctrl_code_id);
       if (sz < buf_sz)
         throw std::runtime_error{"Control code buffer passed in is too small"};
 
       elf_hdl->copy_ctrl_packet(ctrl_code_id, {reinterpret_cast<std::byte*>(ibuf), buf_sz});
       break;
-    case xrt_core::elf_patcher::buf_type::preempt_save:
+    case aiebu::elf::buf_type::preempt_save:
       buf_sz = elf_hdl->get_preempt_save_size(ctrl_code_id);
       if (sz < buf_sz)
         throw std::runtime_error{"Control code buffer passed in is too small"};
 
       elf_hdl->copy_preempt_save(ctrl_code_id, {reinterpret_cast<std::byte*>(ibuf), buf_sz});
       break;
-    case xrt_core::elf_patcher::buf_type::preempt_restore:
+    case aiebu::elf::buf_type::preempt_restore:
       buf_sz = elf_hdl->get_preempt_restore_size(ctrl_code_id);
       if (sz < buf_sz)
         throw std::runtime_error{"Control code buffer passed in is too small"};
@@ -1536,7 +1567,7 @@ patch(const xrt::module& module, uint8_t* ibuf, size_t sz,
   }
   else {
     // gen2plus supports patching ctrltext only, and only for single-column ELFs.
-    if (type != xrt_core::elf_patcher::buf_type::ctrltext)
+    if (type != aiebu::elf::buf_type::ctrltext)
       throw std::runtime_error{"Patch failed: unsupported buffer type for gen2plus"};
 
     auto ncols = elf_hdl->get_column_count(ctrl_code_id);
@@ -1573,7 +1604,7 @@ patch(const xrt::module& module, uint8_t* ibuf, size_t sz,
       patched = aiebu::patch_context::patch_raw(
           ibuf, sz, aiebu_elf, ctrl_code_id, arg_name, index, arg_addr,
           static_cast<aiebu::elf::buf_type>(type),
-          xrt_core::elf_patcher::get_ddr_aie_addr_offset());
+          get_ddr_aie_addr_offset());
     }
     catch (const std::out_of_range&) {
       throw xrt_core::error(-EINVAL, "ELF patch offset exceeds instruction buffer");

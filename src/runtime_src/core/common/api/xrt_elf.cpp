@@ -9,7 +9,6 @@
 #include "xrt/xrt_uuid.h"
 
 #include "elf_int.h"
-#include "elf_patcher.h"
 #include "core/common/aiebu/src/cpp/include/aiebu/aiebu_elf_constants.h"
 #include "core/common/aiebu/src/cpp/include/aiebu/aiebu_assembler.h"
 #include "core/common/config_reader.h"
