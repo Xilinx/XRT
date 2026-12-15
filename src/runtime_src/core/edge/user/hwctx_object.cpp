@@ -40,6 +40,19 @@ hwctx_object::get_aied() const
 }
 #endif
 
+void*
+hwctx_object::
+get_aie_dev()
+{
+#ifdef XRT_ENABLE_AIE
+  if (!m_aie_array)
+    throw xrt_core::error(-EINVAL, "No AIE present in hw_context");
+  return m_aie_array->get_dev();
+#else
+  throw xrt_core::error(std::errc::not_supported, __func__);
+#endif
+}
+
 hwctx_object::
 ~hwctx_object()
 {

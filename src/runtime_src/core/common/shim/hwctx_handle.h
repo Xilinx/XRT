@@ -141,6 +141,12 @@ public:
     throw xrt_core::error(std::errc::not_supported, __func__);
   }
 
+  virtual void*
+  get_aie_dev()
+  {
+    throw xrt_core::error(std::errc::not_supported, __func__);
+  }
+
 };
 
 } // xrt_core
