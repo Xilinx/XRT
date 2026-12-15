@@ -251,9 +251,6 @@ ub_package_list()
     if [ $ARCH == "x86_64" ]; then
         UB_LIST+=( dmidecode )
     fi
-
-    # GCC 8 on ARM64 Ubuntu is added in install(), once the package index is
-    # updated, because it is not available on every release.
 }
 
 fd_package_list()
@@ -774,83 +771,10 @@ install_pybind11()
     fi
 }
 
-install_hip()
-{
-    # For building HIP bindings for XRT an install of ROCm HIP is required; install HIP if
-    # supported by the Linux distribution
-    if [ $FLAVOR == "ubuntu" ]; then
-        # Check if ROCm has already been manually installed by the user
-        dpkg-query -s hip-dev
-        if [ $? == 0 ]; then
-            echo "hip-dev already installed..."
-            dpkg-query -L hip-dev | grep hip/hip_runtime_api.h
-        elif [ $MAJOR -ge 23 ]; then
-            # From Ubuntu 23.04 (lunar) onwards, a version of HIP devel tools is bundled--
-            # https://packages.ubuntu.com/
-            # Install it only if the package is available in the configured
-            # repositories for this architecture and release.
-            if apt-cache policy libamdhip64-dev | grep -q 'Candidate: [^(]'; then
-                apt-get install -y libamdhip64-dev
-            else
-                echo "libamdhip64-dev is not available for $ARCH on this release, skipping HIP"
-            fi
-        else
-            echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
-            echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
-        fi
-    elif [ $FLAVOR == "fedora" ]; then
-        if [ $MAJOR -ge 40 ]; then
-            # hip-devel was merged into rocm-hip-devel in Fedora 40 (ROCm 6.0);
-            # see https://src.fedoraproject.org/rpms/rocclr/blob/f40/f/rocclr.spec#_104
-            HIP_PKG=rocm-hip-devel
-        else
-            HIP_PKG=hip-devel
-        fi
-        rpm -q $HIP_PKG
-        if [ $? == 0 ]; then
-            echo "$HIP_PKG already installed..."
-            rpm -q -l $HIP_PKG | grep hip/hip_runtime_api.h
-        elif [ $MAJOR -ge 38 ]; then
-            # From version 38 onwards, a version of HIP devel tools is bundled--
-            # https://packages.fedoraproject.org/pkgs/rocclr/rocm-hip-devel/
-            # Install it only if the package is available in the configured
-            # repositories for this architecture and release.
-            if dnf list --available $HIP_PKG > /dev/null 2>&1; then
-                dnf install -y $HIP_PKG
-            else
-                echo "$HIP_PKG is not available for $ARCH on this release, skipping HIP"
-            fi
-        else
-            echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
-            echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
-        fi
-    elif [ $FLAVOR == "arch" ]; then
-        # Check if ROCm HIP is already installed
-        pacman -Qi hip-runtime-amd &> /dev/null
-        if [ $? == 0 ]; then
-            echo "hip-runtime-amd already installed..."
-            pacman -Ql hip-runtime-amd | grep hip/hip_runtime_api.h
-        else
-            echo "Installing ROCm HIP from Arch repositories..."
-            pacman -Syu --needed --noconfirm hip-runtime-amd
-        fi
-    else
-            echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
-            echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
-    fi
-}
-
 install()
 {
     if [ $FLAVOR == "ubuntu" ] || [ $FLAVOR == "debian" ] || [ $FLAVOR == "linuxmint" ]; then
         prep_ubuntu
-
-        # Use GCC8 on ARM64 Ubuntu as GCC7 randomly crashes with Internal Compiler Error on
-        # Travis CI ARM64 platform. Newer releases no longer have gcc-8 (and do not need
-        # it, their default compiler is newer), so only add it where it is available.
-        if [ $ARCH == "aarch64" ] && apt-cache show gcc-8 > /dev/null 2>&1; then
-            UB_LIST+=( gcc-8 g++-8 )
-        fi
 
         echo "Installing packages..."
         apt-get install -y "${UB_LIST[@]}"
@@ -915,8 +839,6 @@ install()
     fi
 
     install_pybind11
-
-    install_hip
 }
 
 update_package_list
