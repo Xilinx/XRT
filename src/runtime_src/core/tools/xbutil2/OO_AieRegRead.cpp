@@ -434,6 +434,9 @@ OO_AieRegRead::execute(const SubCmdOptions& _options) const
   try {
     uint32_t val = xrt_core::device_query<qr::aie_reg_read>(device, m_row, m_col, m_reg);
     std::cout << boost::format("Register %s Value of Row:%d Column:%d is 0x%08x\n") % m_reg.c_str() % m_row %  m_col % val;
+  } catch (const qr::no_such_key&) {
+    std::cerr << "ERROR: 'read-aie-reg' is not supported on this device\n";
+    errorOccured = true;
   } catch (const std::exception& e){
     std::cerr << boost::format("ERROR: %s\n") % e.what();
     errorOccured = true;

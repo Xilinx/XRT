@@ -19,6 +19,7 @@
 namespace XBU = XBUtilities;
 
 // 3rd Party Library - Include Files
+#include <boost/algorithm/string.hpp>
 #include <boost/program_options.hpp>
 namespace po = boost::program_options;
 
@@ -51,11 +52,8 @@ SubCmdAdvanced::SubCmdAdvanced(bool _isHidden, bool _isDepricated, bool _isPreli
 
   addSubOption(std::make_shared<OO_MemRead>("read-mem"));
   addSubOption(std::make_shared<OO_MemWrite>("write-mem"));
-// Only defined for embedded platform
-#if !defined(ENABLE_NATIVE_SUBCMDS_AND_REPORTS) || defined(XDNA_VE2)
   addSubOption(std::make_shared<OO_AieRegRead>("read-aie-reg"));
   addSubOption(std::make_shared<OO_AieClockFreq>("aie-clock"));
-#endif
 }
 
 
@@ -78,6 +76,17 @@ SubCmdAdvanced::execute(const SubCmdOptions& _options) const
   if (!optionOption || m_help) {
     printHelp(false, "", XBU::get_device_class(m_device, true));
     return;
+  }
+
+  // zocl does not implement unmanaged pread/pwrite, so the memory options are rejected on edge
+  const auto& optionName = optionOption->getConfigName();
+  if (optionName == "read-mem" || optionName == "write-mem") {
+    const auto device = XBU::get_device(boost::algorithm::to_lower_copy(m_device), true);
+    const auto deviceClass = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
+    if (deviceClass == xrt_core::query::device_class::type::edge) {
+      std::cerr << boost::format("ERROR: '%s' is not supported on this device\n") % optionName;
+      throw xrt_core::error(std::errc::operation_canceled);
+    }
   }
 
   optionOption->setGlobalOptions(getGlobalOptions());

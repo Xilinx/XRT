@@ -79,17 +79,9 @@ if (ENABLE_ASAN)
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 
-# Determine what functionality should be added
-if (NOT XRT_EDGE OR DEFINED XDNA_VE2)
-  target_compile_definitions(${XBUTIL2_NAME} PRIVATE ENABLE_NATIVE_SUBCMDS_AND_REPORTS)
-else()
-  target_compile_definitions(${XBUTIL2_NAME} PRIVATE ENABLE_DEFAULT_ONE_DEVICE_OPTION)
-endif()
-
 # Static build is a Linux / Ubuntu option only
 if (XRT_STATIC_BUILD)
   add_executable(${XBUTIL2_NAME}_static ${XBUTIL2_NAME}-version.rc ${XBUTIL_V2_SRCS})
-  target_compile_definitions(${XBUTIL2_NAME}_static PRIVATE ENABLE_NATIVE_SUBCMDS_AND_REPORTS)
   target_link_options(${XBUTIL2_NAME}_static PRIVATE "-static" "-L${Boost_LIBRARY_DIRS}")
   # Bypass FindBoost versions and just link explicitly with boost libraries
   # The -static link option will pick the static libraries.
