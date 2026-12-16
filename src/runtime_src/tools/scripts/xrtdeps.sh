@@ -8,13 +8,11 @@ FLAVOR=`grep '^ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
 VERSION=`grep '^VERSION_ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
 MAJOR=${VERSION%.*}
 ARCH=`uname -m`
+KERNEL=`uname -r`
 
 # WSL runs a kernel supplied by Microsoft ("...-microsoft-standard-WSL2"); no
 # distribution provides a matching kernel headers package for it.
-is_wsl()
-{
-    uname -r | grep -qi microsoft
-}
+[[ $KERNEL =~ [Mm]icrosoft ]] && WSL=1 || WSL=0
 
 usage()
 {
@@ -157,9 +155,9 @@ rh_package_list()
 
     # Kernel headers are needed to build the kernel driver (DKMS) for the running
     # kernel, which does not apply to a WSL kernel (no headers package exists).
-    if [ $docker == 0 ] && ! is_wsl; then
+    if [ $docker == 0 ] && [ $WSL == 0 ]; then
         if [ $FLAVOR == "centos" ]; then
-        # In CentOs kernel-devel and headers with $(uname -r) version
+        # In CentOs kernel-devel and headers with $KERNEL version
         # are not available always which causes xrtdeps to fail if we
         # include these packages with specific version.
             RH_LIST+=(\
@@ -168,8 +166,8 @@ rh_package_list()
             )
         else
             RH_LIST+=(\
-              kernel-devel-$(uname -r) \
-              kernel-headers-$(uname -r) \
+              kernel-devel-$KERNEL \
+              kernel-headers-$KERNEL \
             )
         fi
     fi
@@ -243,8 +241,8 @@ ub_package_list()
 
     # Kernel headers are needed to build the kernel driver (DKMS) for the running
     # kernel, which does not apply to a WSL kernel (no headers package exists).
-    if [ $docker == 0 ] && [ $sysroot == 0 ] && ! is_wsl; then
-        UB_LIST+=(linux-headers-$(uname -r))
+    if [ $docker == 0 ] && [ $sysroot == 0 ] && [ $WSL == 0 ]; then
+        UB_LIST+=(linux-headers-$KERNEL)
     fi
 
     #dmidecode is only applicable for x86_64
@@ -315,9 +313,9 @@ fd_package_list()
 
     # Kernel headers are needed to build the kernel driver (DKMS) for the running
     # kernel, which does not apply to a WSL kernel (no headers package exists).
-    if [ $docker == 0 ] && ! is_wsl; then
+    if [ $docker == 0 ] && [ $WSL == 0 ]; then
         FD_LIST+=(\
-          kernel-devel-$(uname -r) \
+          kernel-devel-$KERNEL \
           kernel-headers \
         )
     fi
