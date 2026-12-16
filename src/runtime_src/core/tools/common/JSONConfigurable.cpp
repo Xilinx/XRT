@@ -13,6 +13,7 @@ const std::map<std::string, std::string>
 JSONConfigurable::device_type_map = {
   {"aie", "AIE"},
   {"alveo", "Alveo"},
+  {"edge", "Edge"},
   {"common", "common"}
 };
 

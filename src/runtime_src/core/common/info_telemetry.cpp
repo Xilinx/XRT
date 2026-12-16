@@ -188,7 +188,8 @@ telemetry_info(const xrt_core::device* device)
   boost::property_tree::ptree telemetry_pt;
   const auto device_class = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
   switch (device_class) {
-  case xrt_core::query::device_class::type::alveo: // No telemetry for alveo devices
+  case xrt_core::query::device_class::type::alveo: // No telemetry for alveo/edge devices
+  case xrt_core::query::device_class::type::edge:
     return telemetry_pt;
   case xrt_core::query::device_class::type::ryzen:
   {
@@ -205,7 +206,8 @@ preemption_telemetry_info(const xrt_core::device* device)
   boost::property_tree::ptree telemetry_pt;
   const auto device_class = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
   switch (device_class) {
-  case xrt_core::query::device_class::type::alveo: // No telemetry for alveo devices
+  case xrt_core::query::device_class::type::alveo: // No telemetry for alveo/edge devices
+  case xrt_core::query::device_class::type::edge:
     return telemetry_pt;
   case xrt_core::query::device_class::type::ryzen:
   {

@@ -276,6 +276,8 @@ get_platform_info(const std::shared_ptr<xrt_core::device>& device,
   case xq::device_class::type::ryzen:
     get_ryzen_platform_info(device, ptTree);
     break;
+  case xq::device_class::type::edge:
+    break;
   }
 
   // Text output

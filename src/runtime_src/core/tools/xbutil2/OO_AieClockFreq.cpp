@@ -39,6 +39,10 @@ get_aie_part_freq(const std::shared_ptr<xrt_core::device>& device, uint32_t part
   try {
     freq = to_megaHz(xrt_core::device_query<qr::aie_get_freq>(device, part_id));
   }
+  catch (const qr::no_such_key&) {
+    std::cerr << "ERROR: 'aie-clock' is not supported on this device\n";
+    throw xrt_core::error(std::errc::operation_canceled);
+  }
   catch (const std::exception &e) {
     std::cerr << boost::format("ERROR: Failed to read clock frequency of AIE partition(%d)\n %s\n") % part_id % e.what();
     throw xrt_core::error(std::errc::operation_canceled);
@@ -73,6 +77,10 @@ set_aie_part_freq(const std::shared_ptr<xrt_core::device>& device, uint32_t part
     }
     else
       throw std::runtime_error("AIE driver call to set freq failed");
+  }
+  catch (const qr::no_such_key&) {
+    std::cerr << "ERROR: 'aie-clock' is not supported on this device\n";
+    throw xrt_core::error(std::errc::operation_canceled);
   }
   catch (const std::exception& e){
     std::cerr << boost::format("ERROR: Setting the AIE partition(%d) clock frequency to %s failed, %s\n") % part_id % setFreq % e.what();

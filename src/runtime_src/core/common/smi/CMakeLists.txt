@@ -17,3 +17,4 @@ target_include_directories(core_common_smi_objects
   )
 
 add_library(core_smi_alveo_objects OBJECT smi_alveo.cpp)
+add_library(core_smi_edge_objects OBJECT smi_edge.cpp)
