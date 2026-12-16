@@ -8,6 +8,11 @@ FLAVOR=`grep '^ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
 VERSION=`grep '^VERSION_ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
 MAJOR=${VERSION%.*}
 ARCH=`uname -m`
+KERNEL=`uname -r`
+
+# WSL runs a kernel supplied by Microsoft ("...-microsoft-standard-WSL2"); no
+# distribution provides a matching kernel headers package for it.
+[[ $KERNEL =~ [Mm]icrosoft ]] && WSL=1 || WSL=0
 
 usage()
 {
@@ -148,9 +153,11 @@ rh_package_list()
 
     fi
 
-    if [ $docker == 0 ]; then
+    # Kernel headers are needed to build the kernel driver (DKMS) for the running
+    # kernel, which does not apply to a WSL kernel (no headers package exists).
+    if [ $docker == 0 ] && [ $WSL == 0 ]; then
         if [ $FLAVOR == "centos" ]; then
-        # In CentOs kernel-devel and headers with $(uname -r) version
+        # In CentOs kernel-devel and headers with $KERNEL version
         # are not available always which causes xrtdeps to fail if we
         # include these packages with specific version.
             RH_LIST+=(\
@@ -159,8 +166,8 @@ rh_package_list()
             )
         else
             RH_LIST+=(\
-              kernel-devel-$(uname -r) \
-              kernel-headers-$(uname -r) \
+              kernel-devel-$KERNEL \
+              kernel-headers-$KERNEL \
             )
         fi
     fi
@@ -232,22 +239,16 @@ ub_package_list()
      uuid-dev \
     )
 
-    if [ $docker == 0 ] && [ $sysroot == 0 ]; then
-        UB_LIST+=(linux-headers-$(uname -r))
+    # Kernel headers are needed to build the kernel driver (DKMS) for the running
+    # kernel, which does not apply to a WSL kernel (no headers package exists).
+    if [ $docker == 0 ] && [ $sysroot == 0 ] && [ $WSL == 0 ]; then
+        UB_LIST+=(linux-headers-$KERNEL)
     fi
 
     #dmidecode is only applicable for x86_64
     if [ $ARCH == "x86_64" ]; then
         UB_LIST+=( dmidecode )
     fi
-
-    # Use GCC8 on ARM64 Ubuntu as GCC7 randomly crashes with Internal Compiler Error on
-    # Travis CI ARM64 platform
-    if [ $ARCH == "aarch64" ]; then
-        UB_LIST+=( gcc-8 )
-        UB_LIST+=( g++-8 )
-    fi
-
 }
 
 fd_package_list()
@@ -310,9 +311,11 @@ fd_package_list()
      zlib-static \
     )
 
-    if [ $docker == 0 ]; then
+    # Kernel headers are needed to build the kernel driver (DKMS) for the running
+    # kernel, which does not apply to a WSL kernel (no headers package exists).
+    if [ $docker == 0 ] && [ $WSL == 0 ]; then
         FD_LIST+=(\
-          kernel-devel-$(uname -r) \
+          kernel-devel-$KERNEL \
           kernel-headers \
         )
     fi
@@ -766,60 +769,6 @@ install_pybind11()
     fi
 }
 
-install_hip()
-{
-    # For building HIP bindings for XRT an install of ROCm HIP is required; install HIP if
-    # supported by the Linux distribution
-    if [ $FLAVOR == "ubuntu" ]; then
-        # Check if ROCm has already been manually installed by the user
-        dpkg-query -s hip-dev
-        if [ $? == 0 ]; then
-            echo "hip-dev already installed..."
-            dpkg-query -L hip-dev | grep hip/hip_runtime_api.h
-        elif [ $MAJOR -ge 23 ]; then
-            # From Ubuntu 23.04 (lunar) onwards, a version of HIP devel tools is bundled--
-            # https://packages.ubuntu.com/
-            apt-get install -y libamdhip64-dev
-        else
-            echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
-            echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
-        fi
-    elif [ $FLAVOR == "fedora" ]; then
-        if [ $MAJOR -ge 40 ]; then
-            # hip-devel was merged into rocm-hip-devel in Fedora 40 (ROCm 6.0);
-            # see https://src.fedoraproject.org/rpms/rocclr/blob/f40/f/rocclr.spec#_104
-            HIP_PKG=rocm-hip-devel
-        else
-            HIP_PKG=hip-devel
-        fi
-        rpm -q $HIP_PKG
-        if [ $? == 0 ]; then
-            echo "$HIP_PKG already installed..."
-            rpm -q -l $HIP_PKG | grep hip/hip_runtime_api.h
-        elif [ $MAJOR -ge 38 ]; then
-            # From version 38 onwards, a version of HIP devel tools is bundled--
-            # https://packages.fedoraproject.org/pkgs/rocclr/rocm-hip-devel/
-            dnf install -y $HIP_PKG
-        else
-            echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
-            echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
-        fi
-    elif [ $FLAVOR == "arch" ]; then
-        # Check if ROCm HIP is already installed
-        pacman -Qi hip-runtime-amd &> /dev/null
-        if [ $? == 0 ]; then
-            echo "hip-runtime-amd already installed..."
-            pacman -Ql hip-runtime-amd | grep hip/hip_runtime_api.h
-        else
-            echo "Installing ROCm HIP from Arch repositories..."
-            pacman -Syu --needed --noconfirm hip-runtime-amd
-        fi
-    else
-            echo "Manual installation of HIP is required, please follow instructions on ROCm website--"
-            echo "https://rocm.docs.amd.com/projects/install-on-linux/en/latest/tutorial/install-overview.html"
-    fi
-}
-
 install()
 {
     if [ $FLAVOR == "ubuntu" ] || [ $FLAVOR == "debian" ] || [ $FLAVOR == "linuxmint" ]; then
@@ -888,8 +837,6 @@ install()
     fi
 
     install_pybind11
-
-    install_hip
 }
 
 update_package_list
