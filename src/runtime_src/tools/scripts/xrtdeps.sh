@@ -13,6 +13,11 @@ MAJOR=${VERSION%.*}
 ARCH=`uname -m`
 KERNEL=`uname -r`
 
+# Some RHEL family images (AlmaLinux 10, RLC Plus 10) have dnf but no yum command
+if ! command -v yum >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then
+    yum() { dnf "$@"; }
+fi
+
 # WSL runs a kernel supplied by Microsoft ("...-microsoft-standard-WSL2"); no
 # distribution provides a matching kernel headers package for it.
 [[ $KERNEL =~ [Mm]icrosoft ]] && WSL=1 || WSL=0
@@ -304,7 +309,6 @@ fd_package_list()
      python3-pip \
      python3-sphinx \
      python3-pyyaml \
-     redhat-lsb \
      rapidjson-devel \
      rpm-build \
      strace \
@@ -830,6 +834,11 @@ install()
 
     if [ $FLAVOR == "fedora" ]; then
         echo "Installing Fedora packages..."
+        # redhat-lsb is gone on newer Fedora (lsb_release replaces it); a missing
+        # name makes dnf reject the whole transaction, so ask the repositories first
+        for p in redhat-lsb lsb_release; do
+            yum info $p >/dev/null 2>&1 && { FD_LIST+=($p); break; }
+        done
         yum install -y "${FD_LIST[@]}"
     fi
 
