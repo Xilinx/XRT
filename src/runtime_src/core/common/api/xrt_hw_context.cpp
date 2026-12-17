@@ -234,18 +234,12 @@ get_best_datatype(const std::vector<aiebu::aie_datatype>& datatypes)
 // Injects the most demanding datatype QoS hint into cfg if the new datatype rank
 // exceeds already enforced_rank. Returns the new enforced rank (unchanged if no injection).
 //
-// Special case 1: when no hint has been sent yet (enforced_rank < 0) and the ELF
-// has no .note.xrt.datatypes section, no hint is injected
-// 2. Load an elf with datatype (enforced_rank >= 0), then add a no-note ELF
-// injects UNDEFINED (conservative) to override any previously established hint.
+// A no-NOTE ELF (empty datatypes) is treated as conservative (unknown_rank, undefined),
 static int
 inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
                      const std::vector<aiebu::aie_datatype>& datatypes,
                      int enforced_rank)
 {
-  if (enforced_rank < 0 && datatypes.empty())
-    return enforced_rank;
-
   auto [new_rank, best_dt] = get_best_datatype(datatypes);
   if (new_rank <= enforced_rank)
     return enforced_rank;
@@ -689,6 +683,7 @@ public:
         // Add ELF kernels to elf map. Throws if kernel already in map.
         update_from_elf(elf);
         // Notify driver if the new ELF raises the demand rank.
+        // Send only the datatype key — driver merges with its cached QoS.
         cfg_param_type dt_cfg;
         const int new_rank = inject_datatype_hint(dt_cfg,
             elf.get_handle()->get_aiebu_elf().get_datatypes(), m_enforced_datatype_rank);
