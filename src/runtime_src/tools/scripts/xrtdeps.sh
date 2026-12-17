@@ -4,8 +4,11 @@
 # Copyright (C) 2019-2021 Xilinx, Inc. All rights reserved.
 #
 
-FLAVOR=`grep '^ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
-VERSION=`grep '^VERSION_ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
+# Subshells keep the os-release variables out of this script; no awk (missing
+# on minimal images such as the Fedora WSL image).
+FLAVOR=$(. /etc/os-release; echo $ID)
+VERSION=$(. /etc/os-release; echo $VERSION_ID)
+ID_LIKE=$(. /etc/os-release; echo $ID_LIKE)
 MAJOR=${VERSION%.*}
 ARCH=`uname -m`
 KERNEL=`uname -r`
@@ -498,6 +501,15 @@ update_package_list()
     elif [ $FLAVOR == "arch" ]; then
         arch_package_list
     else
+        # Derivatives (Azure Linux: fedora, eLxr: debian) use their parent's list
+        for like in $ID_LIKE; do
+            if [ $like == "debian" ] || [ $like == "fedora" ]; then
+                echo "OS $FLAVOR is not listed, using the $like package list"
+                FLAVOR=$like
+                update_package_list
+                return
+            fi
+        done
         echo "unknown OS flavor $FLAVOR"
         exit 1
     fi
