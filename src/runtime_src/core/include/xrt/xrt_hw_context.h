@@ -13,6 +13,8 @@
 
 #ifdef __cplusplus
 
+#include <cstddef>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <vector>
@@ -373,6 +375,93 @@ public:
   XRT_API_EXPORT
   std::vector<char>
   get_aie_coredump_elf() const;
+
+  /**
+   * struct aie_tile - Location of an AIE tile in this hardware context
+   */
+  struct aie_tile
+  {
+    /// Column index, relative to the start of this context's partition
+    uint16_t col = 0;
+    /// Row index of the tile
+    uint16_t row = 0;
+  };
+
+  /**
+   * read_aie_mem() - Read memory of an AIE tile in this context
+   *
+   * @param tile
+   *  AIE tile to read
+   * @param offset
+   *  Offset into the tile's memory, must be 4 byte aligned
+   * @param size
+   *  Number of bytes to read, must be greater than zero
+   * @return
+   *  Data read from the tile memory
+   *
+   * Throws on error, when the offset is not 4 byte aligned, when the hardware
+   * context has no configuration loaded, or when used with a non AIE architecture.
+   */
+  XRT_API_EXPORT
+  std::vector<char>
+  read_aie_mem(const aie_tile& tile, uint32_t offset, uint32_t size) const;
+
+  /**
+   * write_aie_mem() - Write memory of an AIE tile in this context
+   *
+   * @param tile
+   *  AIE tile to write
+   * @param offset
+   *  Offset into the tile's memory, must be 4 byte aligned
+   * @param data
+   *  Data to write, must not be empty
+   * @return
+   *  Number of bytes written
+   *
+   * Throws on error, when the offset is not 4 byte aligned, when the hardware
+   * context has no configuration loaded, or when used with a non AIE architecture.
+   */
+  XRT_API_EXPORT
+  size_t
+  write_aie_mem(const aie_tile& tile, uint32_t offset, const std::vector<char>& data);
+
+  /**
+   * read_aie_reg() - Read a register of an AIE tile in this context
+   *
+   * @param tile
+   *  AIE tile to read
+   * @param reg_addr
+   *  Register address within the tile, must be 4 byte aligned
+   * @return
+   *  Value of the register
+   *
+   * Throws on error, when the register address is not 4 byte aligned, when the
+   * hardware context has no configuration loaded, or when used with a non AIE
+   * architecture.
+   */
+  XRT_API_EXPORT
+  uint32_t
+  read_aie_reg(const aie_tile& tile, uint32_t reg_addr) const;
+
+  /**
+   * write_aie_reg() - Write a register of an AIE tile in this context
+   *
+   * @param tile
+   *  AIE tile to write
+   * @param reg_addr
+   *  Register address within the tile, must be 4 byte aligned
+   * @param reg_val
+   *  Value to write
+   * @return
+   *  true on success
+   *
+   * Throws on error, when the register address is not 4 byte aligned, when the
+   * hardware context has no configuration loaded, or when used with a non AIE
+   * architecture.
+   */
+  XRT_API_EXPORT
+  bool
+  write_aie_reg(const aie_tile& tile, uint32_t reg_addr, uint32_t reg_val);
 
 public:
   /// @cond

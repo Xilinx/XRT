@@ -29,6 +29,8 @@
 #include "xclbin_int.h"
 
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <ctime>
 #include <fstream>
 #include <limits>
@@ -770,6 +772,84 @@ public:
         elf, get_aie_coredump(), m_core_device.get(), m_hdl->get_slotidx());
   }
 
+  static void
+  is_4byte_aligned_or_throw(uint32_t offset)
+  {
+    if ((offset & 0x3) != 0)
+      throw std::runtime_error("address is not 4 byte aligned");
+  }
+
+  std::vector<char>
+  read_aie_tile(xrt_core::query::aie_read::args args) const
+  {
+    if (!m_hdl)
+      throw std::runtime_error("Invalid hw context: cannot read AIE tile");
+
+    is_4byte_aligned_or_throw(args.offset);
+
+    args.pid = static_cast<uint64_t>(xrt_core::utils::get_pid());
+    args.context_id = static_cast<uint16_t>(m_hdl->get_slotidx());
+
+    try {
+      return xrt_core::device_query<xrt_core::query::aie_read>(m_core_device, args);
+    }
+    catch (const xrt_core::query::no_such_key&) {
+      throw std::runtime_error("AIE tile read is not supported on this platform");
+    }
+  }
+
+  size_t
+  write_aie_tile(xrt_core::query::aie_write::args args)
+  {
+    if (!m_hdl)
+      throw std::runtime_error("Invalid hw context: cannot write AIE tile");
+
+    is_4byte_aligned_or_throw(args.offset);
+
+    args.pid = static_cast<uint64_t>(xrt_core::utils::get_pid());
+    args.context_id = static_cast<uint16_t>(m_hdl->get_slotidx());
+
+    try {
+      return xrt_core::device_query<xrt_core::query::aie_write>(m_core_device, args);
+    }
+    catch (const xrt_core::query::no_such_key&) {
+      throw std::runtime_error("AIE tile write is not supported on this platform");
+    }
+  }
+
+  uint32_t
+  read_aie_reg(const hw_context::aie_tile& tile, uint32_t reg_addr) const
+  {
+    xrt_core::query::aie_read::args args{};
+    args.type = xrt_core::query::aie_read::access_type::reg;
+    args.col = tile.col;
+    args.row = tile.row;
+    args.offset = reg_addr;
+    args.size = sizeof(uint32_t);
+
+    auto vec = read_aie_tile(args);
+    if (vec.size() != sizeof(uint32_t))
+      throw std::runtime_error("AI engine register read must return 4 bytes");
+
+    uint32_t value = 0;
+    std::memcpy(&value, vec.data(), sizeof(value));
+    return value;
+  }
+
+  bool
+  write_aie_reg(const hw_context::aie_tile& tile, uint32_t reg_addr, uint32_t reg_val)
+  {
+    xrt_core::query::aie_write::args args{};
+    args.type = xrt_core::query::aie_write::access_type::reg;
+    args.col = tile.col;
+    args.row = tile.row;
+    args.offset = reg_addr;
+    args.data.resize(sizeof(reg_val));
+    std::memcpy(args.data.data(), &reg_val, sizeof(reg_val));
+
+    return write_aie_tile(args) == sizeof(reg_val);
+  }
+
   // Returns map of kernel names to their corresponding elf files
   // registered with this hardware context
   std::map<std::string, xrt::elf>
@@ -1083,6 +1163,52 @@ hw_context::
 get_aie_coredump_elf() const
 {
   return get_handle()->get_aie_coredump_elf();
+}
+
+std::vector<char>
+hw_context::
+read_aie_mem(const aie_tile& tile, uint32_t offset, uint32_t size) const
+{
+  if (size == 0)
+    throw std::runtime_error("AIE memory read size must be greater than zero");
+
+  xrt_core::query::aie_read::args args{};
+  args.type = xrt_core::query::aie_read::access_type::mem;
+  args.col = tile.col;
+  args.row = tile.row;
+  args.offset = offset;
+  args.size = size;
+  return get_handle()->read_aie_tile(args);
+}
+
+size_t
+hw_context::
+write_aie_mem(const aie_tile& tile, uint32_t offset, const std::vector<char>& data)
+{
+  if (data.empty())
+    throw std::runtime_error("AIE memory write data must not be empty");
+
+  xrt_core::query::aie_write::args args{};
+  args.type = xrt_core::query::aie_write::access_type::mem;
+  args.col = tile.col;
+  args.row = tile.row;
+  args.offset = offset;
+  args.data = data;
+  return get_handle()->write_aie_tile(args);
+}
+
+uint32_t
+hw_context::
+read_aie_reg(const aie_tile& tile, uint32_t reg_addr) const
+{
+  return get_handle()->read_aie_reg(tile, reg_addr);
+}
+
+bool
+hw_context::
+write_aie_reg(const aie_tile& tile, uint32_t reg_addr, uint32_t reg_val)
+{
+  return get_handle()->write_aie_reg(tile, reg_addr, reg_val);
 }
 
 } // xrt
