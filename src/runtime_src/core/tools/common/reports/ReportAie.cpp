@@ -43,6 +43,7 @@ getPropertyTree20202(const xrt_core::device * _pDevice,
 {
   switch (xrt_core::device_query<xrt_core::query::device_class>(_pDevice)) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
     _pt.add_child("aie_metadata", populate_aie(_pDevice, "Aie_Metadata"));
     break;
   case xrt_core::query::device_class::type::ryzen:
@@ -122,6 +123,7 @@ writeReport(const xrt_core::device* _pDevice,
     ReportAie2Core{}.writeReport(_pDevice, _pt, _elementsFilter, _output);
     return;
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
     break;
   }
 

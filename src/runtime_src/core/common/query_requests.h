@@ -650,7 +650,8 @@ struct device_class : request
 {
   enum class type {
     alveo,
-    ryzen
+    ryzen,
+    edge
   };
 
   static std::string
@@ -661,6 +662,8 @@ struct device_class : request
         return "Alveo";
       case type::ryzen:
         return "Ryzen";
+      case type::edge:
+        return "Edge";
     }
     return "unknown";
   }

@@ -311,6 +311,7 @@ XBUtilities::produce_reports( const std::shared_ptr<xrt_core::device>& device,
 
     switch (xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo)) {
     case xrt_core::query::device_class::type::alveo:
+    case xrt_core::query::device_class::type::edge:
     {
       const auto device_status = xrt_core::device_query_default<xrt_core::query::device_status>(device, 2);
       ptDevice.put("device_status", xrt_core::query::device_status::parse_status(device_status));

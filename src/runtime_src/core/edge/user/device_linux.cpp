@@ -6,7 +6,7 @@
 #include "dev_zocl.h"
 #include "aie_sys_parser.h"
 #include "core/common/smi/smi.h"
-#include "core/common/smi/smi_alveo.h"
+#include "core/common/smi/smi_edge.h"
 #include "system_linux.h"
 
 #include "core/common/debug_ip.h"
@@ -153,7 +153,7 @@ struct dev_info
     case key_type::rom_time_since_epoch:
       return static_cast<uint64_t>(deviceInfo.mTimeStamp);
     case key_type::device_class:
-            return xrt_core::query::device_class::type::alveo;
+            return xrt_core::query::device_class::type::edge;
     default:
       throw query::no_such_key(key);
     }
@@ -573,10 +573,12 @@ struct aie_reg_read
     throw xrt_core::error(-EINVAL, "Invalid register");
 
   rc = XAie_Read32(devInst, it->second + XAie_GetTileAddr(devInst,row,col), &val);
-  if(rc != XAIE_OK)
+    if(rc != XAIE_OK)
     throw xrt_core::error(-EINVAL, boost::str(boost::format("Error reading register '%s' (0x%8x) for AIE[%u:%u]")
                                                             % v.c_str() % it->second % col % (row-1)));
 
+#else
+    throw xrt_core::query::no_such_key(key, "AIE is not enabled for this device");
 #endif
     return val;
   }
@@ -625,7 +627,7 @@ struct aie_get_freq
 
     freq = aie_arg.freq;
 #else
-    throw xrt_core::error(-EINVAL, "AIE is not enabled for this device");
+    throw xrt_core::query::no_such_key(key, "AIE is not enabled for this device");
 #endif
     return freq;
   }
@@ -653,7 +655,7 @@ struct aie_set_freq
       throw xrt_core::error(-errno, boost::str(boost::format("Setting clock frequency for AIE partition (%d) failed") % aie_arg.partition_id));
 
 #else
-    throw xrt_core::error(-EINVAL, "AIE is not enabled for this device");
+    throw xrt_core::query::no_such_key(key, "AIE is not enabled for this device");
 #endif
     return true;
   }
@@ -756,7 +758,7 @@ struct xrt_smi_config
     const auto xrt_smi_config_type = std::any_cast<xrt_core::query::xrt_smi_config::type>(reqType);
     switch (xrt_smi_config_type) {
     case xrt_core::query::xrt_smi_config::type::options_config:
-      xrt_smi_config = xrt_core::smi::alveo::get_smi_config();
+      xrt_smi_config = xrt_core::smi::edge::get_smi_config();
       break;
     default:
       throw xrt_core::query::no_such_key(key, "Not implemented");
@@ -784,14 +786,10 @@ struct xrt_smi_lists
 
     const auto xrt_smi_lists_type = std::any_cast<xrt_core::query::xrt_smi_lists::type>(reqType);
     switch (xrt_smi_lists_type) {
-    case xrt_core::query::xrt_smi_lists::type::validate_tests:
-      return xrt_core::smi::get_list("validate", "run");
     case xrt_core::query::xrt_smi_lists::type::examine_reports:
-      return xrt_core::smi::get_list("examine", "report");
-    case xrt_core::query::xrt_smi_lists::type::configure_option_options:
-      return xrt_core::smi::get_option_options("configure");
+      return xrt_core::smi::edge::get_list("examine", "report");
     case xrt_core::query::xrt_smi_lists::type::subcommands:
-      return xrt_core::smi::alveo::get_subcommands_list();
+      return xrt_core::smi::edge::get_subcommands_list();
     default:
       throw xrt_core::query::no_such_key(key, "Not implemented");
     }

@@ -63,7 +63,9 @@ printAlveoDevices(const boost::property_tree::ptree& available_devices, std::ost
   for (const auto& kd : available_devices) {
     const boost::property_tree::ptree& dev = kd.second;
 
-    if (dev.get<std::string>("device_class") != xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::alveo))
+    const auto dev_class = dev.get<std::string>("device_class");
+    if (dev_class != xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::alveo) &&
+        dev_class != xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::edge))
       continue;
 
     const std::string bdf_string = "[" + dev.get<std::string>("bdf") + "]";
