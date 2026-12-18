@@ -4,11 +4,19 @@
 # Copyright (C) 2019-2021 Xilinx, Inc. All rights reserved.
 #
 
-FLAVOR=`grep '^ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
-VERSION=`grep '^VERSION_ID=' /etc/os-release | awk -F= '{print $2}' | tr -d '"'`
+# Subshells keep the os-release variables out of this script; no awk (missing
+# on minimal images such as the Fedora WSL image).
+FLAVOR=$(. /etc/os-release; echo $ID)
+VERSION=$(. /etc/os-release; echo $VERSION_ID)
+ID_LIKE=$(. /etc/os-release; echo $ID_LIKE)
 MAJOR=${VERSION%.*}
 ARCH=`uname -m`
 KERNEL=`uname -r`
+
+# Some RHEL family images (AlmaLinux 10, RLC Plus 10) have dnf but no yum command
+if ! command -v yum >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then
+    yum() { dnf "$@"; }
+fi
 
 # WSL runs a kernel supplied by Microsoft ("...-microsoft-standard-WSL2"); no
 # distribution provides a matching kernel headers package for it.
@@ -301,7 +309,6 @@ fd_package_list()
      python3-pip \
      python3-sphinx \
      python3-pyyaml \
-     redhat-lsb \
      rapidjson-devel \
      rpm-build \
      strace \
@@ -498,6 +505,15 @@ update_package_list()
     elif [ $FLAVOR == "arch" ]; then
         arch_package_list
     else
+        # Derivatives (Azure Linux: fedora, eLxr: debian) use their parent's list
+        for like in $ID_LIKE; do
+            if [ $like == "debian" ] || [ $like == "fedora" ]; then
+                echo "OS $FLAVOR is not listed, using the $like package list"
+                FLAVOR=$like
+                update_package_list
+                return
+            fi
+        done
         echo "unknown OS flavor $FLAVOR"
         exit 1
     fi
@@ -818,6 +834,11 @@ install()
 
     if [ $FLAVOR == "fedora" ]; then
         echo "Installing Fedora packages..."
+        # redhat-lsb is gone on newer Fedora (lsb_release replaces it); a missing
+        # name makes dnf reject the whole transaction, so ask the repositories first
+        for p in redhat-lsb lsb_release; do
+            yum info $p >/dev/null 2>&1 && { FD_LIST+=($p); break; }
+        done
         yum install -y "${FD_LIST[@]}"
     fi
 
