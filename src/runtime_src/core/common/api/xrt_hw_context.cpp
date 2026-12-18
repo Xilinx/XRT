@@ -154,13 +154,13 @@ parse_datatype_rank_config(const std::string& cfg)
   std::istringstream groups_stream(cfg);
   std::string group;
   while (std::getline(groups_stream, group, '<')) {
-    if (group.find_first_not_of(" \t") == std::string::npos)
+    if (group.find_first_not_of(" \t\r") == std::string::npos)
       continue;  // skip empty/whitespace-only groups
     std::istringstream names_stream(group);
     std::string token;
     while (std::getline(names_stream, token, '/')) {
-      auto first = token.find_first_not_of(" \t");
-      auto last  = token.find_last_not_of(" \t");
+      auto first = token.find_first_not_of(" \t\r");
+      auto last  = token.find_last_not_of(" \t\r");
       if (first == std::string::npos)
         continue;
       auto name = token.substr(first, last - first + 1);
@@ -235,6 +235,7 @@ get_best_datatype(const std::vector<aiebu::aie_datatype>& datatypes)
 // exceeds already enforced_rank. Returns the new enforced rank (unchanged if no injection).
 //
 // A no-NOTE ELF (empty datatypes) is treated as conservative (unknown_rank, undefined),
+// which blocks any lower-rank ELF from lowering the clock once a no-NOTE ELF is loaded.
 static int
 inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
                      const std::vector<aiebu::aie_datatype>& datatypes,
@@ -688,8 +689,8 @@ public:
         const int new_rank = inject_datatype_hint(dt_cfg,
             elf.get_handle()->get_aiebu_elf().get_datatypes(), m_enforced_datatype_rank);
         if (new_rank != m_enforced_datatype_rank) {
-          m_enforced_datatype_rank = new_rank;
           m_hdl->update_qos(dt_cfg);
+          m_enforced_datatype_rank = new_rank;
         }
       }
       else {
@@ -720,19 +721,19 @@ public:
     if (std::holds_alternative<cfg_type>(m_cfg_storage))
       throw std::runtime_error("update_qos is not supported for experimental cfg_type");
 
-    // "datatype" is owned by XRT (derived from ELF) — strip it from user-supplied
-    // QoS so it cannot be overridden at runtime
-    auto effective_qos = qos;
-    effective_qos.erase("datatype");
-
     if (m_hdl) {
-      m_hdl->update_qos(effective_qos);
+      m_hdl->update_qos(qos);
       // Store updated QoS after a successful update_qos call to shim
-      m_cfg_storage = effective_qos;
+      m_cfg_storage = qos;
+      // Update rank tracking only when the hint is injected,
+      // so that add_config() only overrides it if a strictly higher-rank ELF arrives.
+      if (auto it = qos.find("datatype"); it != qos.end())
+        m_enforced_datatype_rank = get_best_datatype(
+            {static_cast<aiebu::aie_datatype>(it->second)}).first;
     }
     else
       // Store QoS if hw ctx handle is not yet created
-      m_cfg_storage = effective_qos;
+      m_cfg_storage = qos;
   }
 
   void
