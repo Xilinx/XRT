@@ -11,7 +11,6 @@ add_library(core_common_runner_objects OBJECT
 target_include_directories(core_common_runner_objects
   PRIVATE
   ${XRT_SOURCE_DIR}/runtime_src
-  ${XRT_SOURCE_DIR}/runtime_src/core/common/elf
   )
 
 xrt_configure_version_file(xrt-runner APP)
