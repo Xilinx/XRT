@@ -725,15 +725,16 @@ public:
       m_hdl->update_qos(qos);
       // Store updated QoS after a successful update_qos call to shim
       m_cfg_storage = qos;
-      // Update rank tracking only when the hint is injected,
-      // so that add_config() only overrides it if a strictly higher-rank ELF arrives.
-      if (auto it = qos.find("datatype"); it != qos.end())
-        m_enforced_datatype_rank = get_best_datatype(
-            {static_cast<aiebu::aie_datatype>(it->second)}).first;
     }
     else
       // Store QoS if hw ctx handle is not yet created
       m_cfg_storage = qos;
+
+    // Update rank tracking whenever "datatype" is supplied, so that
+    // a subsequent add_config() with a lower-rank ELF does not overwrite it.
+    if (auto it = qos.find("datatype"); it != qos.end())
+      m_enforced_datatype_rank = get_best_datatype(
+          {static_cast<aiebu::aie_datatype>(it->second)}).first;
   }
 
   void
