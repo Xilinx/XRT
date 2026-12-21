@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (C) 2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 
 #define XRT_CORE_COMMON_SOURCE
 
@@ -170,6 +170,8 @@ smi_hardware_config()
 
     // npu4
     {{0x17f0, 0x10}, hardware_type::stxB0},
+
+    {{0x1050, 0x01}, hardware_type::stxB0},
 
     // npu5
     {{0x17f0, 0x11}, hardware_type::stxH},
