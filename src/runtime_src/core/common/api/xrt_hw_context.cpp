@@ -31,6 +31,7 @@
 #include "core/common/aiebu/src/cpp/include/aiebu/aie_datatype.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <ctime>
 #include <fstream>
@@ -465,6 +466,13 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
   cfg_param_with_datatype_hint(const xrt::elf& elf)
   {
     auto param = effective_cfg_param(m_cfg_storage);
+    // Pre-seed rank from any user-supplied "datatype" in the ctor QoS so the
+    // ELF only wins if it is strictly more demanding than the user's choice.
+    if (m_enforced_datatype_rank < 0) {
+      if (auto it = param.find("datatype"); it != param.end())
+        m_enforced_datatype_rank = get_best_datatype(
+            {static_cast<aiebu::aie_datatype>(it->second)}).first;
+    }
     m_enforced_datatype_rank = inject_datatype_hint(param,
         elf.get_handle()->get_aiebu_elf().get_datatypes(), m_enforced_datatype_rank);
     return param;
