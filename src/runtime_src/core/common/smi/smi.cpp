@@ -171,7 +171,7 @@ smi_hardware_config()
     // npu4
     {{0x17f0, 0x10}, hardware_type::stxB0},
 
-    {{0x1050, 0x01}, hardware_type::stxB0},
+    {{0x1050, 0x01}, hardware_type::stxB0_virtio},
 
     // npu5
     {{0x17f0, 0x11}, hardware_type::stxH},
@@ -291,6 +291,7 @@ get_family(hardware_type hw)
     return hardware_family::phoenix;
   case hardware_type::stxA0:
   case hardware_type::stxB0:
+  case hardware_type::stxB0_virtio:
   case hardware_type::stxH:
   case hardware_type::krk1:
     return hardware_family::strix;
