@@ -729,18 +729,25 @@ public:
     if (std::holds_alternative<cfg_type>(m_cfg_storage))
       throw std::runtime_error("update_qos is not supported for experimental cfg_type");
 
-    if (m_hdl) {
-      m_hdl->update_qos(qos);
-      // Store updated QoS after a successful update_qos call to shim
-      m_cfg_storage = qos;
+    // If the user's datatype hint is lower than the already enforced rank,
+    // strip it before forwarding to the driver
+    auto effective_qos = qos;
+    if (auto it = effective_qos.find("datatype"); it != effective_qos.end()) {
+      const int new_rank = get_best_datatype(
+          {static_cast<aiebu::aie_datatype>(it->second)}).first;
+      if (new_rank <= m_enforced_datatype_rank)
+        effective_qos.erase(it);
     }
-    else
-      // Store QoS if hw ctx handle is not yet created
-      m_cfg_storage = qos;
 
-    // Update rank tracking whenever "datatype" is supplied, so that
+    if (m_hdl)
+      m_hdl->update_qos(effective_qos);
+
+    // Store QoS
+    m_cfg_storage = effective_qos;
+
+    // Update rank tracking whenever "datatype" is part of qos, so that
     // a subsequent add_config() with a lower-rank ELF does not overwrite it.
-    if (auto it = qos.find("datatype"); it != qos.end())
+    if (auto it = effective_qos.find("datatype"); it != effective_qos.end())
       m_enforced_datatype_rank = get_best_datatype(
           {static_cast<aiebu::aie_datatype>(it->second)}).first;
   }
