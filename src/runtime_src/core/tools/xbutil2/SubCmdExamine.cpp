@@ -82,7 +82,6 @@ SubCmdExamine::SubCmdExamine(bool _isHidden, bool _isDepricated, bool _isPrelimi
     std::make_shared<ReportPlatforms>(),
     std::make_shared<ReportPreemption>(),
     std::make_shared<ReportPsKernels>(),
-    // Native only reports
     std::make_shared<ReportElectrical>(),
     std::make_shared<ReportFirewall>(),
     std::make_shared<ReportMailbox>(),

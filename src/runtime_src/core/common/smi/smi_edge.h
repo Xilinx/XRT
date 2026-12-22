@@ -20,7 +20,4 @@ get_subcommands_list();
 xrt_core::smi::tuple_vector
 get_list(const std::string& subcommand, const std::string& suboption);
 
-xrt_core::smi::tuple_vector
-get_option_options(const std::string& subcommand);
-
 } // namespace xrt_core::smi::edge

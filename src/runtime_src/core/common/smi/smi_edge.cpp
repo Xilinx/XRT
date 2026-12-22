@@ -46,7 +46,12 @@ create_advanced_subcommand()
   std::map<std::string, std::shared_ptr<xrt_core::smi::option>> advanced_suboptions;
   advanced_suboptions.emplace("device", std::make_shared<xrt_core::smi::option>("device", "d", "The Bus:Device.Function (e.g., 0000:d8:00.0) device of interest", "common", "", "string"));
   advanced_suboptions.emplace("help", std::make_shared<xrt_core::smi::option>("help", "h", "Help to use this sub-command", "common", "", "none"));
-  // read-mem/write-mem are not offered on edge: zocl returns ENOSYS for unmanaged pread/pwrite.
+#if defined(XRT_ENABLE_AIE)
+  // AIE register and clock operations exist only on AIE-enabled edge builds.
+  // read-mem/write-mem are not listed: zocl returns ENOSYS for unmanaged pread/pwrite.
+  advanced_suboptions.emplace("read-aie-reg", std::make_shared<xrt_core::smi::option>("read-aie-reg", "", "Read given aie register from given row and column", "common", "", "string", true));
+  advanced_suboptions.emplace("aie-clock", std::make_shared<xrt_core::smi::option>("aie-clock", "", "AIE clock frequency operations", "common", "", "string", true));
+#endif
 
   return {"advanced", "Low level command operations", "hidden", std::move(advanced_suboptions)};
 }
@@ -106,11 +111,4 @@ get_list(const std::string& subcommand, const std::string& suboption)
 {
   return make_edge_smi()->get_list(subcommand, suboption);
 }
-
-xrt_core::smi::tuple_vector
-get_option_options(const std::string& subcommand)
-{
-  return make_edge_smi()->get_option_options(subcommand);
-}
-
 } // namespace xrt_core::smi::edge

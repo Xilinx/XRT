@@ -58,11 +58,55 @@ SubCmdAdvanced::SubCmdAdvanced(bool _isHidden, bool _isDepricated, bool _isPreli
 
 
 void
+SubCmdAdvanced::setOptionConfig(const boost::property_tree::ptree& config)
+{
+  // The device's config lists the advanced options it supports. Options it does not list are
+  // removed, so they are neither parsed nor shown in help. A config without an "advanced"
+  // entry leaves the list unchanged.
+  const auto subcommands = config.get_child_optional("subcommands");
+  if (!subcommands)
+    return;
+
+  std::set<std::string> supported;
+  bool found = false;
+  for (const auto& subcmd : *subcommands) {
+    if (subcmd.second.get<std::string>("name", "") != getName())
+      continue;
+    found = true;
+    if (const auto options = subcmd.second.get_child_optional("options"))
+      for (const auto& option : *options)
+        supported.insert(option.second.get<std::string>("name", ""));
+  }
+  if (!found)
+    return;
+
+  SubOptionOptions kept;
+  for (const auto& subOption : m_subOptionOptions) {
+    if (supported.count(subOption->longName()) != 0)
+      kept.push_back(subOption);
+    else
+      m_unsupportedSubOptions.insert(subOption->longName());
+  }
+  m_subOptionOptions = kept;
+}
+
+void
 SubCmdAdvanced::execute(const SubCmdOptions& _options) const
 {
   XBU::verbose("SubCommand: advanced");
 
   // =========== Process the options ========================================
+
+  // Options the device does not support are undefined here
+  for (const auto& arg : _options) {
+    for (const auto& name : m_unsupportedSubOptions) {
+      if (arg == "--" + name || boost::starts_with(arg, "--" + name + "=")) {
+        std::cerr << boost::format("ERROR: Unrecognized arguments:\n  --%s\n") % name;
+        printHelp(false, "", "");
+        throw xrt_core::error(std::errc::operation_canceled);
+      }
+    }
+  }
 
   // 1) Process the common top level options 
   po::variables_map vm;
@@ -76,17 +120,6 @@ SubCmdAdvanced::execute(const SubCmdOptions& _options) const
   if (!optionOption || m_help) {
     printHelp(false, "", XBU::get_device_class(m_device, true));
     return;
-  }
-
-  // zocl does not implement unmanaged pread/pwrite, so the memory options are rejected on edge
-  const auto& optionName = optionOption->getConfigName();
-  if (optionName == "read-mem" || optionName == "write-mem") {
-    const auto device = XBU::get_device(boost::algorithm::to_lower_copy(m_device), true);
-    const auto deviceClass = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
-    if (deviceClass == xrt_core::query::device_class::type::edge) {
-      std::cerr << boost::format("ERROR: '%s' is not supported on this device\n") % optionName;
-      throw xrt_core::error(std::errc::operation_canceled);
-    }
   }
 
   optionOption->setGlobalOptions(getGlobalOptions());
