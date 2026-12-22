@@ -24,6 +24,7 @@
 #include <poll.h>
 #include <regex>
 #include <string>
+#include <system_error>
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -744,6 +745,16 @@ struct am_counter
   }
 };
 
+// The kernel populates /sys/class/aie when the AI Engine driver binds to the hardware.
+// Unlike the aie_metadata node, this does not depend on a loaded xclbin.
+static bool
+has_aie_hardware()
+{
+  std::error_code ec;
+  const std::filesystem::directory_iterator it("/sys/class/aie", ec);
+  return !ec && it != std::filesystem::directory_iterator();
+}
+
 struct xrt_smi_config
 {
   using result_type = std::any;
@@ -758,7 +769,7 @@ struct xrt_smi_config
     const auto xrt_smi_config_type = std::any_cast<xrt_core::query::xrt_smi_config::type>(reqType);
     switch (xrt_smi_config_type) {
     case xrt_core::query::xrt_smi_config::type::options_config:
-      xrt_smi_config = xrt_core::smi::edge::get_smi_config();
+      xrt_smi_config = xrt_core::smi::edge::get_smi_config(has_aie_hardware());
       break;
     default:
       throw xrt_core::query::no_such_key(key, "Not implemented");

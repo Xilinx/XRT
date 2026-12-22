@@ -41,17 +41,16 @@ create_examine_subcommand()
 }
 
 static xrt_core::smi::subcommand
-create_advanced_subcommand()
+create_advanced_subcommand(bool has_aie)
 {
   std::map<std::string, std::shared_ptr<xrt_core::smi::option>> advanced_suboptions;
   advanced_suboptions.emplace("device", std::make_shared<xrt_core::smi::option>("device", "d", "The Bus:Device.Function (e.g., 0000:d8:00.0) device of interest", "common", "", "string"));
   advanced_suboptions.emplace("help", std::make_shared<xrt_core::smi::option>("help", "h", "Help to use this sub-command", "common", "", "none"));
-#if defined(XRT_ENABLE_AIE)
-  // AIE register and clock operations exist only on AIE-enabled edge builds.
   // read-mem/write-mem are not listed: zocl returns ENOSYS for unmanaged pread/pwrite.
-  advanced_suboptions.emplace("read-aie-reg", std::make_shared<xrt_core::smi::option>("read-aie-reg", "", "Read given aie register from given row and column", "common", "", "string", true));
-  advanced_suboptions.emplace("aie-clock", std::make_shared<xrt_core::smi::option>("aie-clock", "", "AIE clock frequency operations", "common", "", "string", true));
-#endif
+  if (has_aie) {
+    advanced_suboptions.emplace("read-aie-reg", std::make_shared<xrt_core::smi::option>("read-aie-reg", "", "Read given aie register from given row and column", "common", "", "string", true));
+    advanced_suboptions.emplace("aie-clock", std::make_shared<xrt_core::smi::option>("aie-clock", "", "AIE clock frequency operations", "common", "", "string", true));
+  }
 
   return {"advanced", "Low level command operations", "hidden", std::move(advanced_suboptions)};
 }
@@ -77,27 +76,27 @@ create_reset_subcommand()
 }
 
 static void
-populate_smi_instance(xrt_core::smi::smi* smi_instance)
+populate_smi_instance(xrt_core::smi::smi* smi_instance, bool has_aie)
 {
   smi_instance->add_subcommand("examine", create_examine_subcommand());
-  smi_instance->add_subcommand("advanced", create_advanced_subcommand());
+  smi_instance->add_subcommand("advanced", create_advanced_subcommand(has_aie));
   smi_instance->add_subcommand("program", create_program_subcommand());
   smi_instance->add_subcommand("reset", create_reset_subcommand());
 }
 
 // Build a fresh table on every call; never touches the shared singleton.
 static std::unique_ptr<xrt_core::smi::smi>
-make_edge_smi()
+make_edge_smi(bool has_aie = false)
 {
   auto smi_instance = std::make_unique<xrt_core::smi::smi>();
-  populate_smi_instance(smi_instance.get());
+  populate_smi_instance(smi_instance.get(), has_aie);
   return smi_instance;
 }
 
 std::string
-get_smi_config()
+get_smi_config(bool has_aie)
 {
-  return make_edge_smi()->build_json();
+  return make_edge_smi(has_aie)->build_json();
 }
 
 xrt_core::smi::tuple_vector
@@ -111,4 +110,5 @@ get_list(const std::string& subcommand, const std::string& suboption)
 {
   return make_edge_smi()->get_list(subcommand, suboption);
 }
+
 } // namespace xrt_core::smi::edge
