@@ -7,7 +7,6 @@
 
 #include "tools/common/SubCmd.h"
 
-#include <set>
 #include <string>
 
 class SubCmdAdvanced : public SubCmd {
@@ -22,8 +21,6 @@ class SubCmdAdvanced : public SubCmd {
   private:
     bool m_help;
     std::string m_device;
-    // Advanced suboptions the device's config does not list. They are removed from m_subOptionOptions.
-    std::set<std::string> m_unsupportedSubOptions;
 };
 
 #endif

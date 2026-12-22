@@ -60,32 +60,13 @@ SubCmdAdvanced::SubCmdAdvanced(bool _isHidden, bool _isDepricated, bool _isPreli
 void
 SubCmdAdvanced::setOptionConfig(const boost::property_tree::ptree& config)
 {
-  // The device's config lists the advanced options it supports. Options it does not list are
-  // removed, so they are neither parsed nor shown in help. A config without an "advanced"
-  // entry leaves the list unchanged.
-  const auto subcommands = config.get_child_optional("subcommands");
-  if (!subcommands)
-    return;
+  m_jsonConfig = SubCmdJsonObjects::JsonConfig(config.get_child("subcommands"), getName());
 
-  std::set<std::string> supported;
-  bool found = false;
-  for (const auto& subcmd : *subcommands) {
-    if (subcmd.second.get<std::string>("name", "") != getName())
-      continue;
-    found = true;
-    if (const auto options = subcmd.second.get_child_optional("options"))
-      for (const auto& option : *options)
-        supported.insert(option.second.get<std::string>("name", ""));
-  }
-  if (!found)
-    return;
-
+  // Options the device's config does not list are removed, so they are neither parsed nor shown in help.
   SubOptionOptions kept;
   for (const auto& subOption : m_subOptionOptions) {
-    if (supported.count(subOption->longName()) != 0)
+    if (m_jsonConfig.has_option(getName(), subOption->longName()))
       kept.push_back(subOption);
-    else
-      m_unsupportedSubOptions.insert(subOption->longName());
   }
   m_subOptionOptions = kept;
 }
@@ -97,17 +78,6 @@ SubCmdAdvanced::execute(const SubCmdOptions& _options) const
 
   // =========== Process the options ========================================
 
-  // Options the device does not support are undefined here
-  for (const auto& arg : _options) {
-    for (const auto& name : m_unsupportedSubOptions) {
-      if (arg == "--" + name || boost::starts_with(arg, "--" + name + "=")) {
-        std::cerr << boost::format("ERROR: Unrecognized arguments:\n  --%s\n") % name;
-        printHelp(false, "", "");
-        throw xrt_core::error(std::errc::operation_canceled);
-      }
-    }
-  }
-
   // 1) Process the common top level options 
   po::variables_map vm;
   // Used for the suboption arguments
@@ -118,6 +88,13 @@ SubCmdAdvanced::execute(const SubCmdOptions& _options) const
 
   // No suboption print help
   if (!optionOption || m_help) {
+    if (!m_help && !topOptions.empty()) {
+      std::cerr << "ERROR: Unrecognized arguments:\n";
+      for (const auto& option : topOptions)
+        std::cerr << boost::format("  %s\n") % option;
+      printHelp(false, "", XBU::get_device_class(m_device, true));
+      throw xrt_core::error(std::errc::operation_canceled);
+    }
     printHelp(false, "", XBU::get_device_class(m_device, true));
     return;
   }

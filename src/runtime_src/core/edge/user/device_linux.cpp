@@ -469,6 +469,16 @@ struct instance
 };
 
 
+// The kernel populates /sys/class/aie when the AI Engine driver binds to the hardware.
+// Unlike the aie_metadata node, this does not depend on a loaded xclbin.
+static bool
+has_aie_hardware()
+{
+  std::error_code ec;
+  const std::filesystem::directory_iterator it("/sys/class/aie", ec);
+  return !ec && it != std::filesystem::directory_iterator();
+}
+
 struct aie_reg_read
 {
   using result_type = query::aie_reg_read::result_type;
@@ -476,6 +486,9 @@ struct aie_reg_read
   static result_type
   get(const xrt_core::device* device, key_type key, const std::any& r, const std::any& c, const std::any& reg)
   {
+    if (!has_aie_hardware())
+      throw xrt_core::query::no_such_key(key, "AI Engine is not present on this device");
+
     auto dev = get_edgedev(device);
     uint32_t val = 0;
     // Get the row value and add one since the rows actually start at 1 not zero.
@@ -610,6 +623,9 @@ struct aie_get_freq
   static result_type
   get(const xrt_core::device* device, key_type key, const std::any& partition_id)
   {
+    if (!has_aie_hardware())
+      throw xrt_core::query::no_such_key(key, "AI Engine is not present on this device");
+
     result_type freq = 0;
 #if defined(XRT_ENABLE_AIE)
     const std::string zocl_device = "/dev/dri/" + get_render_devname();
@@ -641,6 +657,9 @@ struct aie_set_freq
   static result_type
   get(const xrt_core::device* device, key_type key, const std::any& partition_id, const std::any& freq)
   {
+    if (!has_aie_hardware())
+      throw xrt_core::query::no_such_key(key, "AI Engine is not present on this device");
+
 #if defined(XRT_ENABLE_AIE)
     const std::string zocl_device = "/dev/dri/" + get_render_devname();
     auto fd_obj = aie_get_drmfd(device, zocl_device);
@@ -745,16 +764,6 @@ struct am_counter
   }
 };
 
-// The kernel populates /sys/class/aie when the AI Engine driver binds to the hardware.
-// Unlike the aie_metadata node, this does not depend on a loaded xclbin.
-static bool
-has_aie_hardware()
-{
-  std::error_code ec;
-  const std::filesystem::directory_iterator it("/sys/class/aie", ec);
-  return !ec && it != std::filesystem::directory_iterator();
-}
-
 struct xrt_smi_config
 {
   using result_type = std::any;
@@ -769,7 +778,7 @@ struct xrt_smi_config
     const auto xrt_smi_config_type = std::any_cast<xrt_core::query::xrt_smi_config::type>(reqType);
     switch (xrt_smi_config_type) {
     case xrt_core::query::xrt_smi_config::type::options_config:
-      xrt_smi_config = xrt_core::smi::edge::get_smi_config(has_aie_hardware());
+      xrt_smi_config = xrt_core::smi::edge::get_smi_config();
       break;
     default:
       throw xrt_core::query::no_such_key(key, "Not implemented");

@@ -11,9 +11,8 @@
 // device classes.
 namespace xrt_core::smi::edge {
 
-// has_aie: the device has an AI Engine, so the AIE advanced options are listed
 std::string
-get_smi_config(bool has_aie);
+get_smi_config();
 
 xrt_core::smi::tuple_vector
 get_subcommands_list();
