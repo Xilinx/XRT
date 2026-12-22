@@ -71,6 +71,18 @@ void
 patch(const xrt::module&, uint8_t*, size_t, const std::vector<std::pair<std::string, uint64_t>>*,
       aiebu::elf::buf_type, uint32_t ctrl_code_id = xrt_core::elf_int::no_ctrl_code_id);
 
+// Patch one symbol of a raw control code buffer with the given address.  The
+// relocations are those of control code ctrl_code_id in the ELF, and the
+// platform's DDR address offset is applied where the relocation needs it.
+// Returns false if the ELF has no relocation for the symbol, in which case
+// buf is untouched.  This API is for SHIM level tests that build their own
+// control code buffers without xrt::run objects.
+XRT_CORE_COMMON_EXPORT
+XRT_CORE_UNUSED
+bool
+patch_raw_symbol(const xrt::elf&, uint32_t ctrl_code_id, uint8_t* buf, size_t buf_size,
+                 const std::string& symbol, uint64_t addr, aiebu::elf::buf_type);
+
 // Patch scalar into control code at given argument
 XRT_CORE_COMMON_EXPORT
 void

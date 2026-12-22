@@ -1617,4 +1617,19 @@ patch(const xrt::module& module, uint8_t* ibuf, size_t sz,
   }
 }
 
+bool
+patch_raw_symbol(const xrt::elf& elf, uint32_t ctrl_code_id, uint8_t* buf, size_t buf_size,
+                 const std::string& symbol, uint64_t addr, aiebu::elf::buf_type type)
+{
+  const auto& aiebu_elf = elf.get_handle()->get_aiebu_elf();
+  try {
+    return aiebu::patch_context::patch_raw(
+        buf, buf_size, aiebu_elf, ctrl_code_id, symbol, std::nullopt, addr, type,
+        get_ddr_aie_addr_offset()).has_value();
+  }
+  catch (const std::out_of_range&) {
+    throw xrt_core::error(-EINVAL, "ELF patch offset exceeds instruction buffer");
+  }
+}
+
 } // namespace xrt_core::module_int
