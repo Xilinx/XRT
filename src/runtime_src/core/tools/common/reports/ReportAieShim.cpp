@@ -41,6 +41,7 @@ ReportAieShim::getPropertyTree20202(const xrt_core::device* _pDevice,
 {
   switch (xrt_core::device_query<xrt_core::query::device_class>(_pDevice)) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
     _pt.add_child("aie_shim_status", populate_aie_shim(_pDevice, "Aie_Shim_Status"));
     break;
   case xrt_core::query::device_class::type::ryzen:
@@ -57,6 +58,7 @@ ReportAieShim::writeReport(const xrt_core::device* _pDevice,
 {
   switch (xrt_core::device_query<xrt_core::query::device_class>(_pDevice)) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
     break;
   case xrt_core::query::device_class::type::ryzen:
     ReportAie2Shim{}.writeReport(_pDevice, _pt, _elementsFilter, _output);

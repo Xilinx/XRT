@@ -41,6 +41,7 @@ ReportPlatforms::writeReport( const xrt_core::device* _pDevice,
   const auto device_class = xrt_core::device_query_default<xrt_core::query::device_class>(_pDevice, xrt_core::query::device_class::type::alveo);
   switch (device_class) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
   {
     ReportAlveoPlatform alveo_report;
     alveo_report.writeReport(_pDevice, _pt, _elementsFilter, _output);

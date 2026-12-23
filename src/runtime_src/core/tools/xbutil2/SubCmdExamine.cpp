@@ -47,6 +47,7 @@
 #include "tools/common/reports/ReportTelemetry.h"
 #include "tools/common/reports/ReportThermal.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -81,8 +82,6 @@ SubCmdExamine::SubCmdExamine(bool _isHidden, bool _isDepricated, bool _isPrelimi
     std::make_shared<ReportPlatforms>(),
     std::make_shared<ReportPreemption>(),
     std::make_shared<ReportPsKernels>(),
-  // Native only reports
-  #ifdef ENABLE_NATIVE_SUBCMDS_AND_REPORTS
     std::make_shared<ReportElectrical>(),
     std::make_shared<ReportFirewall>(),
     std::make_shared<ReportMailbox>(),
@@ -90,7 +89,6 @@ SubCmdExamine::SubCmdExamine(bool _isHidden, bool _isDepricated, bool _isPrelimi
     std::make_shared<ReportQspiStatus>(),
     std::make_shared<ReportThermal>(),
     std::make_shared<ReportTelemetry>(),
-  #endif
   };
 
   // OptionOptions collection for examine-specific interactive functionality
@@ -271,11 +269,15 @@ SubCmdExamine::execute(const SubCmdOptions& _options) const
   // -- Process the options --------------------------------------------
   ReportCollection reportsToProcess;            // Reports of interest
 
- // Find device of interest
+  // Find device of interest. A device is needed whenever any requested report is not "host",
+  // not only when "host" is the first report.
   std::shared_ptr<xrt_core::device> device;
-  
+  // Report names are matched case-insensitively (see XBU::collect_and_validate_reports)
+  const bool needsDevice = std::any_of(reportsToRun.begin(), reportsToRun.end(),
+                                       [](const std::string& name) { return boost::algorithm::to_lower_copy(name) != "host"; });
+
   try {
-    if(reportsToRun.front().compare("host") != 0)
+    if (needsDevice)
       device = XBU::get_device(boost::algorithm::to_lower_copy(options.m_device), true);
   } catch (const std::runtime_error& e) {
     // Catch only the exceptions that we have generated earlier
@@ -295,12 +297,11 @@ SubCmdExamine::execute(const SubCmdOptions& _options) const
   try {
     XBU::collect_and_validate_reports(runnableReports, reportsToRun, reportsToProcess);
   } catch (const xrt_core::error& e) {
+    // Unknown or unsupported report names must fail the command so scripts can detect them
     XBU::print_exception(e);
     printHelp();
-    return;
+    throw xrt_core::error(std::errc::operation_canceled);
   }
-
- 
 
   bool is_report_output_valid = true;
   // DRC check on devices and reports

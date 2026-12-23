@@ -24,6 +24,7 @@ add_static_region_info(const xrt_core::device* device, ptree_type& pt)
   const auto device_class = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
   switch (device_class) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
   {
     static_region.add("vbnv", xrt_core::device_query<xq::rom_vbnv>(device));
     std::vector<std::string> logic_uuids;
@@ -214,6 +215,7 @@ add_status_info(const xrt_core::device* device, ptree_type& pt)
   const auto device_class = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
   switch (device_class) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
   {
     add_mig_info(device, pt_status);
     add_p2p_info(device, pt_status);
@@ -427,6 +429,7 @@ add_platform_info(const xrt_core::device* device, ptree_type& pt_platform_array)
   const auto device_class = xrt_core::device_query_default<xrt_core::query::device_class>(device, xrt_core::query::device_class::type::alveo);
   switch (device_class) {
   case xrt_core::query::device_class::type::alveo:
+  case xrt_core::query::device_class::type::edge:
   {
     add_board_info(device, pt_platform);
     if (xrt_core::device_query_default<xq::is_versal>(device, false))

@@ -7,9 +7,12 @@
 
 #include "tools/common/SubCmd.h"
 
+#include <string>
+
 class SubCmdAdvanced : public SubCmd {
  public:
   virtual void execute(const SubCmdOptions &_options) const;
+  void setOptionConfig(const boost::property_tree::ptree &config) override;
 
  public:
   SubCmdAdvanced(bool _isHidden, bool _isDepricated, bool _isPreliminary);

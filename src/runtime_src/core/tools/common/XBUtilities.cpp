@@ -155,6 +155,7 @@ XBUtilities::get_available_bdfs(bool inUserDomain)
     else {
       switch (device_class) {
       case xrt_core::query::device_class::type::alveo:
+      case xrt_core::query::device_class::type::edge:
         pt_dev.put("vbnv", xrt_core::device_query<xrt_core::query::rom_vbnv>(device));
         break;
       case xrt_core::query::device_class::type::ryzen:
@@ -195,6 +196,7 @@ XBUtilities::get_available_devices(bool inUserDomain)
     else {
       switch (device_class) {
       case xrt_core::query::device_class::type::alveo:
+      case xrt_core::query::device_class::type::edge:
         pt_dev.put("vbnv", xrt_core::device_query<xrt_core::query::rom_vbnv>(device));
         break;
       case xrt_core::query::device_class::type::ryzen:
@@ -349,7 +351,8 @@ XBUtilities::str_available_devs(bool _inUserDomain)
   boost::property_tree::ptree available_devices = XBUtilities::get_available_bdfs(_inUserDomain);
   for (auto& kd : available_devices) {
     boost::property_tree::ptree& dev = kd.second;
-    if (boost::iequals(dev.get<std::string>("device_class"), xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::alveo)))
+    if (boost::iequals(dev.get<std::string>("device_class"), xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::alveo)) ||
+        boost::iequals(dev.get<std::string>("device_class"), xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::edge)))
       available_devs << boost::format("  [%s] : %s\n") % dev.get<std::string>("bdf") % dev.get<std::string>("vbnv");
     if (boost::iequals(dev.get<std::string>("device_class"), xrt_core::query::device_class::enum_to_str(xrt_core::query::device_class::type::ryzen)))
       available_devs << boost::format("  [%s] : %s\n") % dev.get<std::string>("bdf") % dev.get<std::string>("name");
@@ -642,6 +645,8 @@ deviceMapping(const xrt_core::query::device_class::type type)
     return "alveo";
   case xrt_core::query::device_class::type::ryzen:
     return "aie";
+  case xrt_core::query::device_class::type::edge:
+    return "edge";
   }
 
   return "";
@@ -1088,7 +1093,7 @@ XBUtilities::
 open_archive(const xrt_core::device* device)
 {
   // Archives only applicable to Ryzen devices
-  if (xrt_core::device_query<xrt_core::query::device_class>(device) == xrt_core::query::device_class::type::alveo)
+  if (xrt_core::device_query<xrt_core::query::device_class>(device) != xrt_core::query::device_class::type::ryzen)
     return nullptr;
 
   std::unique_ptr<xrt_core::archive> archive;

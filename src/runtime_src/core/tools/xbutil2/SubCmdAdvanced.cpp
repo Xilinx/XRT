@@ -19,6 +19,7 @@
 namespace XBU = XBUtilities;
 
 // 3rd Party Library - Include Files
+#include <boost/algorithm/string.hpp>
 #include <boost/program_options.hpp>
 namespace po = boost::program_options;
 
@@ -51,13 +52,24 @@ SubCmdAdvanced::SubCmdAdvanced(bool _isHidden, bool _isDepricated, bool _isPreli
 
   addSubOption(std::make_shared<OO_MemRead>("read-mem"));
   addSubOption(std::make_shared<OO_MemWrite>("write-mem"));
-// Only defined for embedded platform
-#if !defined(ENABLE_NATIVE_SUBCMDS_AND_REPORTS) || defined(XDNA_VE2)
   addSubOption(std::make_shared<OO_AieRegRead>("read-aie-reg"));
   addSubOption(std::make_shared<OO_AieClockFreq>("aie-clock"));
-#endif
 }
 
+
+void
+SubCmdAdvanced::setOptionConfig(const boost::property_tree::ptree& config)
+{
+  m_jsonConfig = SubCmdJsonObjects::JsonConfig(config.get_child("subcommands"), getName());
+
+  // Options the device's config does not list are removed, so they are neither parsed nor shown in help.
+  SubOptionOptions kept;
+  for (const auto& subOption : m_subOptionOptions) {
+    if (m_jsonConfig.has_option(getName(), subOption->longName()))
+      kept.push_back(subOption);
+  }
+  m_subOptionOptions = kept;
+}
 
 void
 SubCmdAdvanced::execute(const SubCmdOptions& _options) const
@@ -76,6 +88,13 @@ SubCmdAdvanced::execute(const SubCmdOptions& _options) const
 
   // No suboption print help
   if (!optionOption || m_help) {
+    if (!m_help && !topOptions.empty()) {
+      std::cerr << "ERROR: Unrecognized arguments:\n";
+      for (const auto& option : topOptions)
+        std::cerr << boost::format("  %s\n") % option;
+      printHelp(false, "", XBU::get_device_class(m_device, true));
+      throw xrt_core::error(std::errc::operation_canceled);
+    }
     printHelp(false, "", XBU::get_device_class(m_device, true));
     return;
   }
