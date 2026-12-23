@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <iostream>
 #include <string_view>
 
 #ifdef __linux__
@@ -377,8 +378,13 @@ driver_loader()
 {
   auto paths = driver_plugin_paths();
 
-  for (const auto& p : paths)
-    load_library(p);
+  for (const auto& p : paths) {
+    try {
+      load_library(p);
+    } catch (const std::exception& e) {
+      std::cerr << "Warning: failed to load driver plugin '" << p << "': " << e.what() << "\n";
+    }
+  }
 }
 
 namespace environment {

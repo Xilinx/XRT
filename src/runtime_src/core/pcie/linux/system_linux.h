@@ -39,7 +39,7 @@ public:
   program_plp(const device* dev, const std::vector<char> &buffer, bool force) const;
 
   monitor_access_type
-  get_monitor_access_type() const;
+  get_monitor_access_type() const override;
 
 public:
   virtual

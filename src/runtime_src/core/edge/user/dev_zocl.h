@@ -49,6 +49,8 @@ public:
   ~dev_zocl() override;
   dev_zocl(const dev_zocl&) = delete;
   dev_zocl& operator=(const dev_zocl&) = delete;
+  dev_zocl(dev_zocl&&) = delete;
+  dev_zocl& operator=(dev_zocl&&) = delete;
 
   std::string
   get_subdev_path(const std::string& subdev, uint32_t idx) const override;

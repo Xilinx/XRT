@@ -99,11 +99,8 @@ std::shared_ptr<xrt_core::device>
 dev_zocl::
 create_device(device::handle_type handle, device::id_type id) const
 {
-  auto outer = std::shared_ptr<xrt_core::device_zocl>(new xrt_core::device_zocl(handle, id));
-  // Redirect shim's mCoreDevice to the outer device so AIE/XDP code that
-  // reads mCoreDevice directly sees the same object as get_userpf_device().
-  static_cast<ZYNQ::shim*>(handle)->set_core_device(outer);
-  return outer;
+  // deliberately not using std::make_shared (used with weak_ptr)
+  return std::shared_ptr<xrt_core::device_zocl>(new xrt_core::device_zocl(handle, id));
 }
 
 } // namespace xrt_core::edge

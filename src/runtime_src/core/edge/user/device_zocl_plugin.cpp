@@ -489,27 +489,43 @@ struct aie_reg_read
     if (!mKernelFD)
       throw xrt_core::error(-EINVAL, boost::str(boost::format("Cannot open %s") % zocl_device));
 
-    XAie_DevInst* devInst;
+    XAie_DevInst* devInst;         // AIE Device Instance
 
     auto max_col = pt.get<uint32_t>("aie_metadata.driver_config.num_columns");
     auto max_row = pt.get<uint32_t>("aie_metadata.driver_config.num_rows");
 
-    // Build XAie config from sysfs metadata
-    XAie_Config ConfigPtr{};
-    ConfigPtr.AieGen = pt.get<uint8_t>("aie_metadata.driver_config.hw_gen");
-    ConfigPtr.BaseAddr = 0;
-    ConfigPtr.ColShift = 25;
-    ConfigPtr.RowShift = 20;
-    ConfigPtr.NumRows = max_row;
-    ConfigPtr.NumCols = max_col;
-    ConfigPtr.ShimRowNum = pt.get<uint32_t>("aie_metadata.driver_config.shim_row");
-    ConfigPtr.MemTileRowStart = 0;
-    ConfigPtr.MemTileNumRows = 0;
-    ConfigPtr.AieTileRowStart = pt.get<uint32_t>("aie_metadata.driver_config.aie_tile_row_start");
-    ConfigPtr.AieTileNumRows = max_row;
+    uint8_t mem_row_start, mem_num_rows;
+    if (!pt.get_optional<uint8_t>("aie_metadata.driver_config.mem_tile_row_start") ||
+        !pt.get_optional<uint8_t>("aie_metadata.driver_config.mem_tile_num_rows")) {
+      mem_row_start = pt.get<uint8_t>("aie_metadata.driver_config.reserved_row_start");
+      mem_num_rows = pt.get<uint8_t>("aie_metadata.driver_config.reserved_num_rows");
+    }
+    else {
+      mem_row_start = pt.get<uint8_t>("aie_metadata.driver_config.mem_tile_row_start");
+      mem_num_rows = pt.get<uint8_t>("aie_metadata.driver_config.mem_tile_num_rows");
+    }
+
+    XAie_SetupConfig(ConfigPtr,
+      pt.get<uint8_t>("aie_metadata.driver_config.hw_gen"),
+      pt.get<uint64_t>("aie_metadata.driver_config.base_address"),
+      pt.get<uint8_t>("aie_metadata.driver_config.column_shift"),
+      pt.get<uint8_t>("aie_metadata.driver_config.row_shift"),
+      pt.get<uint8_t>("aie_metadata.driver_config.num_columns"),
+      pt.get<uint8_t>("aie_metadata.driver_config.num_rows"),
+      pt.get<uint8_t>("aie_metadata.driver_config.shim_row"),
+      mem_row_start,
+      mem_num_rows,
+      pt.get<uint8_t>("aie_metadata.driver_config.aie_tile_row_start"),
+      pt.get<uint8_t>("aie_metadata.driver_config.aie_tile_num_rows"));
     ConfigPtr.PartProp = {0};
-    drm_fd aiefd(zocl_device, O_RDWR);
-    ConfigPtr.PartProp.Handle = aiefd.fd;
+
+    /* TODO get aie partition id and uid from XCLBIN or PDI, currently not supported*/
+    uint32_t partition_id = 1;
+    uint32_t uid = 0;
+    drm_zocl_aie_fd aiefd_struct = {0, partition_id, uid, 0};
+    if (ioctl(mKernelFD, DRM_IOCTL_ZOCL_AIE_FD, &aiefd_struct))
+      throw xrt_core::error(-errno, "Create AIE failed. Can not get AIE fd");
+    ConfigPtr.PartProp.Handle = aiefd_struct.fd;
 
     AieRC rc;
     XAie_InstDeclare(DevInst, &ConfigPtr);
@@ -1211,7 +1227,7 @@ write(uint64_t /*offset*/, const void* /*buf*/, uint64_t /*len*/) const
 
 void
 device_zocl::
-reset(query::reset_type key) const
+reset(query::reset_type& key) const
 {
   switch (key.get_key()) {
   case query::reset_key::hot:
@@ -1234,6 +1250,14 @@ device_zocl::
 reset() const
 {
   get_shim()->xclReset();
+}
+
+void
+device_zocl::
+user_reset(xclResetKind kind)
+{
+  if (auto ret = get_shim()->resetDevice(kind))
+    throw error(ret, "failed to reset device");
 }
 
 // profiling_wrapper calls below use canonical xcl* HAL API names from xdp::hal::APIs
@@ -1384,7 +1408,7 @@ load_axlf_impl(const axlf* buffer, bool meta)
     // scheduler::init skipped — calls raw xcl* globals that collide with pcie shim
     if (auto ret = drv->mapKernelControl(xrt_core::xclbin::get_cus_pair(buffer)))
       throw xrt_core::system_error(ret, "failed to map CUs");
-    if (auto ret = drv->mapKernelControl(xrt_core::xclbin::get_dbg_ips_pair(buffer)))
+    if (auto ret = drv->mapKernelControl(xrt_core::xclbin::get_dbg_ips_pair(buffer), true))
       throw xrt_core::system_error(ret, "failed to map debug IPs");
   }
 

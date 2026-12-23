@@ -26,16 +26,16 @@ class device_zocl : public noshim<device_pcie>
 public:
   device_zocl(handle_type device_handle, id_type device_id);
 
-  virtual void
+  void
   read(uint64_t addr, void* buf, uint64_t len) const override;
 
-  virtual void
+  void
   write(uint64_t addr, const void* buf, uint64_t len) const override;
 
-  virtual void 
-  reset(const query::reset_type) const;
+  void
+  reset(query::reset_type& key) const override;
 
-  void 
+  void
   reset() const override;
 
   void
@@ -143,8 +143,11 @@ private:
   void
   load_axlf_impl(const axlf* buffer, bool meta);
 
-  virtual const query::request&
-  lookup_query(query::key_type query_key) const;
+  void
+  user_reset(xclResetKind kind) override;
+
+  const query::request&
+  lookup_query(query::key_type query_key) const override;
 };
 
 } // namespace xrt_core

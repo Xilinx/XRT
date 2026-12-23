@@ -386,10 +386,6 @@ public:
 public:
   inline bool get_hw_context_enable() { return hw_context_enable; }
 
-  // Called by dev_zocl::create_device to align mCoreDevice
-  // with the outer PCIe device in plugin flow.
-  void set_core_device(std::shared_ptr<xrt_core::device> dev) { mCoreDevice = std::move(dev); }
-
 private:
   std::shared_ptr<xrt_core::device> mCoreDevice;
   const int mBoardNumber = -1;
