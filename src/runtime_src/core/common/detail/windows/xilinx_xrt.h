@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright (C) 2023-2024 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2023-2026 Advanced Micro Devices, Inc. All rights reserved.
 
 #include "core/common/debug.h"
 #include "core/common/dlfcn.h"
@@ -245,6 +245,10 @@ system_xilinx_xrt()
   // If not found, try previous adapter name
   if (!adapter)
     adapter = adapters.find("NPU Compute Accelerator Device");
+
+  // VirtIO guest NPU uses its own adapter description
+  if (!adapter)
+    adapter = adapters.find("VirtIO NPU Compute Accelerator Device");
 
   // If no matching adapter found, return coreutil path (legacy)
   if (!adapter)

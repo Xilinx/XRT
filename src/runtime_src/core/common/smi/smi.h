@@ -224,6 +224,7 @@ public:
     phx,
     stxA0,
     stxB0,
+    stxB0_virtio,
     stxH,
     krk1,
     npu3_f0, // deprecated
