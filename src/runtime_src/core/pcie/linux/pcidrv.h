@@ -35,14 +35,17 @@ public:
   virtual std::string
   sysfs_dev_node_dir() const = 0;
 
-  // Scan system, find all supported devices and add them to the list
-  void
-  scan_devices(std::vector<std::shared_ptr<dev>>& ready_list,
-               std::vector<std::shared_ptr<dev>>& nonready_list) const;
 private:
   // Create the type of pci::dev driven by this driver which can be added to the list
+  // NOTE: slot order matters for vtable ABI; keep this before scan_devices
   virtual std::shared_ptr<xrt_core::pci::dev>
   create_pcidev(const std::string& sysfs) const;
+
+public:
+  // Scan system, find all supported devices and add them to the list
+  virtual void
+  scan_devices(std::vector<std::shared_ptr<dev>>& ready_list,
+               std::vector<std::shared_ptr<dev>>& nonready_list) const;
 };
 
 } } // namespace xrt_core :: pci

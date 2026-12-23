@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2016-2022 Xilinx, Inc. All rights reserved.
-// Copyright (C) 2022-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights reserved.
 #include "shim.h"
-#include "system_linux.h"
 #include "hwctx_object.h"
 #include "dev_zocl.h"
+#ifdef __HWEM__
+#include "system_linux.h"
+#include "dev.h"
+#else
+#include "core/pcie/linux/system_linux.h"
+#endif
 
 #include "core/include/shim_int.h"
 #include "core/include/xdp/aim.h"
@@ -32,7 +37,6 @@
 #include <cstdarg>
 #include <cstring>
 #include <filesystem>
-#include <iostream>
 #include <iomanip>
 #include <thread>
 #include <vector>
@@ -54,6 +58,11 @@
 #include "plugin/xdp/shim_callbacks.h"
 
 #if defined(XRT_ENABLE_LIBDFX)
+#ifndef __HWEM__
+// get_render_devname() is defined in dev.cpp (compiled into this library).
+// dev.h is only included under __HWEM__, so forward-declare here.
+std::string get_render_devname();
+#endif
 extern "C" {
 #include <libdfx.h>
 }
@@ -115,14 +124,22 @@ std::map<uint64_t, uint32_t *> shim::mKernelControl;
 
 shim::
 shim(unsigned index, std::shared_ptr<xrt_core::edge::dev_zocl> edev_zocl)
+#ifdef __HWEM__
   : mCoreDevice(xrt_core::edge_linux::get_userpf_device(this, index))
+#else
+  : mCoreDevice(xrt_core::pci::get_userpf_device(this, index))
+#endif
   , mBoardNumber(index)
   , mKernelClockFreq(100)
-  , mDev{std::move(edev_zocl)}
+  , mDev{edev_zocl}
   , mCuMaps(128, {nullptr, 0})
 {
   xclLog(XRT_INFO, "%s", __func__);
+#ifdef __HWEM__
   const std::string zocl_drm_device = "/dev/dri/" + get_render_devname();
+#else
+  const std::string zocl_drm_device = mDev->get_subdev_path("", -1);
+#endif
   mKernelFD = open(zocl_drm_device.c_str(), O_RDWR);
   // Validity of mKernelFD is checked using handleCheck in every shim function
   mCmdBOCache = std::make_unique<xrt_core::bo_cache>(this, xrt_core::config::get_cmdbo_cache());
@@ -1027,7 +1044,11 @@ std::string
 shim::
 xclGetSysfsPath(const std::string& entry)
 {
+#ifdef __HWEM__
   return mDev->get_sysfs_path(entry);
+#else
+  return mDev->get_sysfs_path("", entry);
+#endif
 }
 
 int
@@ -1996,7 +2017,11 @@ getIPCountAddrNames(int type,
 {
   debug_ip_layout *map;
   std::string entry_str = "debug_ip_layout";
+#ifdef __HWEM__
   std::string path = mDev->get_sysfs_path(entry_str);
+#else
+  std::string path = mDev->get_sysfs_path("", entry_str);
+#endif
   std::ifstream ifs(path.c_str(), std::ifstream::binary);
   uint32_t count = 0;
   char buffer[65536];
@@ -2091,7 +2116,11 @@ resetDevice(xclResetKind kind)
   std::string errmsg{""};
 
   if (kind == XCL_USER_RESET) {
+#ifdef __HWEM__
     mDev->sysfs_put("zocl_reset", errmsg, "1\n");
+#else
+    mDev->sysfs_put("", "zocl_reset", errmsg, "1\n");
+#endif
     if (!errmsg.empty())
       throw std::runtime_error("Failed to reset zocl, err : " + errmsg + "\n");
   }
@@ -2128,8 +2157,8 @@ void
 shim::
 registerAieArray()
 {
-  if(!m_aie_array)
-      m_aie_array = std::make_shared<zynqaie::aie_array>(mCoreDevice);
+  if (!m_aie_array)
+    m_aie_array = std::make_shared<zynqaie::aie_array>(mCoreDevice);
 
   aied = std::make_unique<zynqaie::aied>(mCoreDevice.get());
 }

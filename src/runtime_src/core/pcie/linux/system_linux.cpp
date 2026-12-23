@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2019-2022 Xilinx, Inc
-// Copyright (C) 2022-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights reserved.
 
 // Local - Include files
 #include "device_linux.h"
@@ -277,6 +277,17 @@ program_plp(const device* dev, const std::vector<char> &buffer, bool force) cons
 
     std::this_thread::sleep_for(std::chrono::seconds(1));
   }
+}
+
+xrt_core::system::monitor_access_type
+system_linux::
+get_monitor_access_type() const
+{
+  for (const auto& drv : driver_list::get()) {
+    if (drv->name() == "zocl")
+      return monitor_access_type::bar;
+  }
+  return monitor_access_type::ioctl;
 }
 
 namespace pci {

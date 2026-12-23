@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (C) 2020 Xilinx, Inc. All rights reserved.
-// Copyright (C) 2022-2025 Advanced Micro Devices, Inc. All rights reserved.
+// Copyright (C) 2022-2026 Advanced Micro Devices, Inc. All rights reserved.
 #include "shim.h"
 #include "system_linux.h"
 #include "device_linux.h"
@@ -118,16 +118,7 @@ namespace xrt_core {
 system_linux::
 system_linux()
 {
-  // Load driver plug-ins. Driver list will be updated during loading.
-  // Don't need to die on a plug-in loading failure.
-  try {
-    xrt_core::driver_loader plugins;
-  }
-  catch (const std::runtime_error& err) {
-    xrt_core::send_exception_message(err.what(), "WARNING");
-  }
-
-  //zocl driver will be added last
+  // zocl driver will be added last
   driver_list::append(std::make_shared<xrt_core::edge::drv_zocl>());
 
   for (const auto& driver : driver_list::get()) {

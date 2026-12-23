@@ -22,6 +22,11 @@ target_compile_definitions(aie_trace_config PRIVATE
   FAL_LINUX="on"
 )
 
+# ZYNQ::shim symbols resolve from RTLD_GLOBAL at load time (from
+# libxrt_driver_zocl.so on hardware, libxrt_hwemu.so in hw_emu).
+# Strip -z,defs so the linker accepts unresolved shim references.
+string(REPLACE "-Wl,-z,defs" "" CMAKE_SHARED_LINKER_FLAGS "${CMAKE_SHARED_LINKER_FLAGS}")
+
 target_link_libraries(aie_trace_config
     PRIVATE
     xrt_coreutil

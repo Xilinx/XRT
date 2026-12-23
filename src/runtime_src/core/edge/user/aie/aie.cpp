@@ -26,7 +26,6 @@
 #include <sys/mman.h>
 
 #include <cerrno>
-#include <iostream>
 
 namespace zynqaie {
 
