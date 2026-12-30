@@ -30,8 +30,6 @@
 
 #include "core/common/aiebu/src/cpp/include/aiebu/aie_datatype.h"
 
-#include <algorithm>
-#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -108,38 +106,6 @@ to_cfg_type(const xrt::hw_context::cfg_param_type& cfg)
   return out;
 }
 
-// Name → aie_datatype enum, used when parsing xrt.ini datatype_rank config.
-static const std::map<std::string, aiebu::aie_datatype>&
-datatype_name_map()
-{
-  // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables) -- intentional static
-  static const std::map<std::string, aiebu::aie_datatype> m = {
-    {"UNDEFINED", aiebu::aie_datatype::undefined},
-    {"INT1",      aiebu::aie_datatype::int1},
-    {"INT2",      aiebu::aie_datatype::int2},
-    {"INT4",      aiebu::aie_datatype::int4},
-    {"INT8",      aiebu::aie_datatype::int8},
-    {"INT16",     aiebu::aie_datatype::int16},
-    {"INT32",     aiebu::aie_datatype::int32},
-    {"FP8",       aiebu::aie_datatype::fp8},
-    {"BF16",      aiebu::aie_datatype::bf16},
-    {"BFLOAT16",  aiebu::aie_datatype::bf16},
-    {"FP16",      aiebu::aie_datatype::fp16},
-    {"FLOAT16",   aiebu::aie_datatype::fp16},
-    {"FP32",      aiebu::aie_datatype::fp32},
-    {"FLOAT",     aiebu::aie_datatype::fp32},
-    {"MXINT8",    aiebu::aie_datatype::mxint8},
-    {"BFP16",     aiebu::aie_datatype::bfp16},
-    {"MXFP4",     aiebu::aie_datatype::mxfp4},
-    {"MXFP6",     aiebu::aie_datatype::mxfp6},
-    {"MXFP8",     aiebu::aie_datatype::mxfp8},
-    {"MX4",       aiebu::aie_datatype::mx4},
-    {"MX6",       aiebu::aie_datatype::mx6},
-    {"MX9",       aiebu::aie_datatype::mx9},
-  };
-  return m;
-}
-
 // Parse the xrt.ini "Runtime.datatype_rank" string into a {rank_map, unknown_rank} pair.
 // Example: "INT2/INT4/INT8/INT16 < MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8"
 // Unrecognized names are warned about and skipped.  Returns empty map if cfg is empty.
@@ -153,7 +119,6 @@ parse_datatype_rank_config(const std::string& cfg)
   if (cfg.empty())
     return {{}, 0};
 
-  const auto& name_map = datatype_name_map();
   std::istringstream groups_stream(cfg);
   std::string group;
   while (std::getline(groups_stream, group, '<')) {
@@ -167,11 +132,8 @@ parse_datatype_rank_config(const std::string& cfg)
       if (first == std::string::npos)
         continue;
       auto name = token.substr(first, last - first + 1);
-      std::transform(name.begin(), name.end(), name.begin(),
-                     [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-      auto it = name_map.find(name);
-      if (it != name_map.end())
-        ranks.insert_or_assign(it->second, rank); // last occurrence wins if duplicate
+      if (auto dt = aiebu::to_aie_datatype(name))
+        ranks.insert_or_assign(*dt, rank); // last occurrence wins if duplicate
       else
         xrt_core::message::send(xrt_core::message::severity_level::warning, "xrt_hw_context",
             std::string("datatype_rank: unrecognized datatype name \"") + name
