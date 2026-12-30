@@ -248,6 +248,9 @@ public:
     npu11, // npu11 classic (17f1:15)
     npu11_pf,
     npu11_vf,
+    npu12, // npu12 classic (17f1:16)
+    npu12_pf, // npu12 PF (17f2:16)
+    npu12_vf, // npu12 VF (17f3:16)
     aie2ps,
     unknown // Unknown hardware type
   };
