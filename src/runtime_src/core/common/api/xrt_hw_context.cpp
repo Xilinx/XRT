@@ -113,7 +113,7 @@ to_cfg_type(const xrt::hw_context::cfg_param_type& cfg)
 // Datatypes tolerate different AIE clocks within the same voltage
 // limit.  A higher rank means a more demanding datatype, which allows
 // a lower clock.  XRT hints the driver with the most demanding datatype
-// of a context, see inject_datatype_hint().
+// of a context, see hw_context_impl::send_datatype_hint().
 //
 // The table is the built-in default, or the one given by the xrt.ini
 // option Runtime.datatype_rank when it names any datatype.  A datatype
@@ -297,24 +297,6 @@ raises(aie_datatype_rank_table::rank_t rank, const enforced_rank_t& enforced_ran
   return !enforced_rank || rank > *enforced_rank;
 }
 
-// Injects the most demanding datatype QoS hint into cfg if the new datatype rank
-// exceeds already enforced_rank. Returns the new enforced rank (unchanged if no injection).
-//
-// A no-NOTE ELF (empty datatypes) is treated as conservative (unknown_rank, undefined),
-// which blocks any lower-rank ELF from lowering the clock once a no-NOTE ELF is loaded.
-static enforced_rank_t
-inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
-                     const std::vector<aiebu::aie_datatype>& datatypes,
-                     const enforced_rank_t& enforced_rank)
-{
-  auto [new_rank, best_dt] = get_best_datatype(datatypes);
-  if (!raises(new_rank, enforced_rank))
-    return enforced_rank;
-
-  cfg.insert_or_assign("datatype", static_cast<uint32_t>(best_dt));
-  return new_rank;
-}
-
 } // namespace
 
 namespace xrt {
@@ -466,24 +448,58 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
 
   bool m_elf_flow = false;
 
-  // update_from_elf() - Insert all kernels in elf
+  // send_datatype_hint() - Tell the driver the datatype demand of an ELF
+  // Sends the "datatype" QoS only if the ELF raises the demand rank of
+  // this hwctx, the driver merges it with the QoS it already has.  The
+  // rank starts at the datatype in the QoS the hwctx was created with,
+  // if any, so that an ELF cannot lower what the user asked for.
+  // The hint is not stored in m_cfg_storage.
+  //
+  // An ELF without datatypes counts as the most conservative, so once
+  // one is added no later ELF can lower the clock again.
+  void
+  send_datatype_hint(const xrt::elf& elf)
+  {
+    if (!m_enforced_datatype_rank) {
+      auto param = effective_cfg_param(m_cfg_storage);
+      if (auto it = param.find("datatype"); it != param.end())
+        m_enforced_datatype_rank = get_best_datatype(
+            {static_cast<aiebu::aie_datatype>(it->second)}).first;
+    }
+
+    const auto [new_rank, best_dt] = get_best_datatype(
+        elf.get_handle()->get_aiebu_elf().get_datatypes());
+    if (!raises(new_rank, m_enforced_datatype_rank))
+      return;
+
+    m_hdl->update_qos({{"datatype", static_cast<uint32_t>(best_dt)}});
+    m_enforced_datatype_rank = new_rank;
+  }
+
+  // update_from_elf() - Add elf to this hwctx, requires m_hdl
   // A hwctx can be configured with multiple ELFs.  The elf map
   // maintains a mapping from kernel name to the ELF containing
-  // the kernel.
+  // the kernel.  The ELF is either added completely or not at all.
+  //
+  // The kernels are checked first, so that an ELF that cannot be
+  // added does not raise the datatype demand of this hwctx.  Then
+  // the datatype hint is sent, and only when that succeeded are the
+  // kernels made available.
   void
   update_from_elf(const xrt::elf& elf)
   {
-    // Map each kernel in this elf Store the ELF in the map against all available kernels in the
-    // it.  This will be useful for ELF lookup when creating
-    // xrt::kernel object using kernel name
-    for (const auto& kernel : elf.get_kernels()) {
-      auto kernel_name = kernel.get_name();
-      if (m_elf_map.find(kernel_name) != m_elf_map.end())
+    // The ELF is looked up by kernel name when creating xrt::kernel
+    // objects, so each kernel name can be in only one ELF of this hwctx.
+    const auto kernels = elf.get_kernels();
+    for (const auto& kernel : kernels) {
+      if (m_elf_map.find(kernel.get_name()) != m_elf_map.end())
         throw std::runtime_error("kernel already exists, cannot use this ELF with this hw ctx\n");
-
-      m_elf_map.emplace(kernel_name, elf);
     }
 
+    send_datatype_hint(elf);
+
+    for (const auto& kernel : kernels)
+      m_elf_map.emplace(kernel.get_name(), elf);
   }
 
   // init_from_elf() - Initialize this hwctx from an ELF
@@ -496,7 +512,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
   void
   init_from_elf(const xrt::elf& elf, uint32_t partition_size)
   {
-    m_hdl = m_core_device->create_hw_context(elf, cfg_param_with_datatype_hint(elf), m_mode);
+    m_hdl = m_core_device->create_hw_context(elf, effective_cfg_param(m_cfg_storage), m_mode);
     m_partition_size = partition_size;
     update_from_elf(elf);
     m_elf_flow = true; // ELF flow
@@ -522,25 +538,6 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
     }, cfg);
 
     return cfg;
-  }
-
-  // Build a cfg_param_type from m_cfg_storage with the datatype hint injected.
-  // Also records m_enforced_datatype_rank for subsequent add_config() comparisons.
-  // The hint is NOT stored back into m_cfg_storage — it is create-time only.
-  cfg_param_type
-  cfg_param_with_datatype_hint(const xrt::elf& elf)
-  {
-    auto param = effective_cfg_param(m_cfg_storage);
-    // Pre-seed rank from any user-supplied "datatype" in the ctor QoS so the
-    // ELF only wins if it is strictly more demanding than the user's choice.
-    if (!m_enforced_datatype_rank) {
-      if (auto it = param.find("datatype"); it != param.end())
-        m_enforced_datatype_rank = get_best_datatype(
-            {static_cast<aiebu::aie_datatype>(it->second)}).first;
-    }
-    m_enforced_datatype_rank = inject_datatype_hint(param,
-        elf.get_handle()->get_aiebu_elf().get_datatypes(), m_enforced_datatype_rank);
-    return param;
   }
 
   // The aie2ps parts whose shim already attaches a uC log buffer: T50, T20, T10.
@@ -676,7 +673,7 @@ public:
     , m_partition_size{elf.get_partition_size()}
     , m_cfg_storage{amend_cfg(std::move(cfg))}
     , m_mode{mode}
-    , m_hdl{m_core_device->create_hw_context(elf, cfg_param_with_datatype_hint(elf), m_mode)}
+    , m_hdl{m_core_device->create_hw_context(elf, effective_cfg_param(m_cfg_storage), m_mode)}
     , m_uc_log_buf(init_uc_log_buf(m_core_device, m_hdl.get()))
     , m_elf_flow{true}
   {
@@ -756,15 +753,6 @@ public:
       if (m_hdl) {
         // Add ELF kernels to elf map. Throws if kernel already in map.
         update_from_elf(elf);
-        // Notify driver if the new ELF raises the demand rank.
-        // Send only the datatype key — driver merges with its cached QoS.
-        cfg_param_type dt_cfg;
-        const auto new_rank = inject_datatype_hint(dt_cfg,
-            elf.get_handle()->get_aiebu_elf().get_datatypes(), m_enforced_datatype_rank);
-        if (new_rank != m_enforced_datatype_rank) {
-          m_hdl->update_qos(dt_cfg);
-          m_enforced_datatype_rank = new_rank;
-        }
       }
       else {
         // Intialize this hwctx, and add kernels
