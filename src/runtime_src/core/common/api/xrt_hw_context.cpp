@@ -28,13 +28,18 @@
 #include "elf_int.h"
 #include "xclbin_int.h"
 
+#include "core/common/aiebu/src/cpp/include/aiebu/aie_datatype.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -102,6 +107,188 @@ to_cfg_type(const xrt::hw_context::cfg_param_type& cfg)
 
   return out;
 }
+
+// class aie_datatype_rank_table - demand rank of each AIE datatype
+//
+// Datatypes tolerate different AIE clocks within the same voltage
+// limit.  A higher rank means a more demanding datatype, which allows
+// a lower clock.  XRT hints the driver with the most demanding datatype
+// of a context, see hw_context_impl::send_datatype_hint().
+//
+// The table is the built-in default, or the one given by the xrt.ini
+// option Runtime.datatype_rank when it names any datatype.  A datatype
+// that is not in the table, or a missing datatype note, ranks one above
+// the highest rank in the table, which is the conservative choice.
+class aie_datatype_rank_table
+{
+public:
+  using rank_t = uint32_t;
+
+private:
+  using type2rank_t = std::map<aiebu::aie_datatype, rank_t>;
+  type2rank_t m_type2rank;
+  rank_t m_max_rank;
+
+  static rank_t
+  max_rank(const type2rank_t& t2r)
+  {
+    // t2r is never empty, see init_ranks()
+    auto itr = std::max_element(t2r.begin(), t2r.end(),
+        [](const auto& a, const auto& b) {
+          return a.second < b.second;
+        });
+
+    return itr->second;
+  }
+
+  //   rank 0 = INT1/INT2/INT4/INT8/INT16/INT32      (1108 MHz, low demand)
+  //   rank 1 = FP8/BF16/MXINT8/MXFP4/MXFP6/MXFP8    (1029 MHz, high demand)
+  //   others (FP16/FP32/BFP16/MX4/MX6/MX9) are not listed, they rank above
+  static type2rank_t
+  default_ranks()
+  {
+    return {
+      {aiebu::aie_datatype::int1,   0},
+      {aiebu::aie_datatype::int2,   0},
+      {aiebu::aie_datatype::int4,   0},
+      {aiebu::aie_datatype::int8,   0},
+      {aiebu::aie_datatype::int16,  0},
+      {aiebu::aie_datatype::int32,  0},
+      {aiebu::aie_datatype::fp8,    1},
+      {aiebu::aie_datatype::bf16,   1},
+      {aiebu::aie_datatype::mxint8, 1},
+      {aiebu::aie_datatype::mxfp4,  1},
+      {aiebu::aie_datatype::mxfp6,  1},
+      {aiebu::aie_datatype::mxfp8,  1},
+    };
+  }
+
+  static std::string
+  trim(const std::string& s)
+  {
+    const auto first = s.find_first_not_of(" \t");
+    if (first == std::string::npos)
+      return {};
+
+    return s.substr(first, s.find_last_not_of(" \t") - first + 1);
+  }
+
+  static void
+  warn(const std::string& msg)
+  {
+    xrt_core::message::send(xrt_core::message::severity_level::warning,
+                            "xrt_hw_context", "datatype_rank: " + msg + " in xrt.ini, ignored");
+  }
+
+  // Add the datatypes of one '/'-separated group at the given rank.
+  // Unrecognized names are warned about and skipped.
+  static void
+  add_group(type2rank_t& t2r, const std::string& group, rank_t rank)
+  {
+    std::istringstream names(group);
+    for (std::string token; std::getline(names, token, '/'); ) {
+      const auto name = trim(token);
+      if (name.empty())
+        continue;
+
+      if (auto dt = aiebu::to_aie_datatype(name))
+        t2r.insert_or_assign(*dt, rank); // last occurrence wins if duplicate
+      else
+        warn("unrecognized datatype name \"" + name + "\"");
+    }
+  }
+
+  // Parse the xrt.ini option value.  Groups are separated by '<' in
+  // ascending demand, datatypes within a group by '/'.  Example:
+  //   "INT2/INT4/INT8/INT16 < MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8"
+  // An empty group is warned about and does not consume a rank.  A
+  // value that names no datatype at all is warned about, and the
+  // default ranks are used so that a typo cannot fail a hardware context.
+  static type2rank_t
+  config_ranks(const std::string& cfg)
+  {
+    type2rank_t t2r;
+    rank_t rank = 0;
+    std::istringstream groups(cfg);
+    for (std::string group; std::getline(groups, group, '<'); ) {
+      if (trim(group).empty()) {
+        warn("empty group");
+        continue;
+      }
+
+      add_group(t2r, group, rank++);
+    }
+
+    if (t2r.empty()) {
+      warn("no recognized datatype");
+      return default_ranks();
+    }
+
+    return t2r;
+  }
+
+  static type2rank_t
+  init_ranks()
+  {
+    auto cfg = xrt_core::config::get_datatype_rank();
+    return cfg.empty() ? default_ranks() : config_ranks(cfg);
+  }
+
+  aie_datatype_rank_table()
+    : m_type2rank{init_ranks()}
+    , m_max_rank{max_rank(m_type2rank)}
+  {}
+
+public:
+  // The table in effect for this process, resolved once.
+  static const aie_datatype_rank_table&
+  instance()
+  {
+    static const aie_datatype_rank_table rt;
+    return rt;
+  }
+
+  // Rank of datatypes that are not in the table
+  rank_t
+  unknown_rank() const
+  {
+    return m_max_rank + 1;
+  }
+
+  rank_t
+  rank_of(aiebu::aie_datatype dt) const
+  {
+    auto itr = m_type2rank.find(dt);
+    return (itr != m_type2rank.end()) ? itr->second : unknown_rank();
+  }
+
+  // Returns {rank, datatype} of the most demanding of datatypes.  No
+  // datatypes at all is the most conservative: {unknown_rank, undefined}.
+  std::pair<rank_t, aiebu::aie_datatype>
+  most_demanding(const std::vector<aiebu::aie_datatype>& datatypes) const
+  {
+    if (datatypes.empty())
+      return {unknown_rank(), aiebu::aie_datatype::undefined};
+
+    // max_element keeps the first of equally demanding datatypes
+    auto itr = std::max_element(datatypes.begin(), datatypes.end(),
+        [this](auto a, auto b) {
+          return rank_of(a) < rank_of(b);
+        });
+
+    return {rank_of(*itr), *itr};
+  }
+};
+
+// Returns {rank, best_dt} for the most demanding datatype in the ELF.
+static std::pair<aie_datatype_rank_table::rank_t, aiebu::aie_datatype>
+get_best_datatype(const std::vector<aiebu::aie_datatype>& datatypes)
+{
+  return aie_datatype_rank_table::instance().most_demanding(datatypes);
+}
+
+// Rank of the datatype hint already sent to the driver, if any
+using enforced_rank_t = std::optional<aie_datatype_rank_table::rank_t>;
 
 } // namespace
 
@@ -238,6 +425,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
   cfg_storage m_cfg_storage;
 
   access_mode m_mode;
+  enforced_rank_t m_enforced_datatype_rank;  // highest rank communicated to driver, if any
   std::unique_ptr<xrt_core::hwctx_handle> m_hdl;
   std::unique_ptr<uc_log_buffer> m_uc_log_buf;
   std::unique_ptr<xrt_core::dtrace_buffer_dumper> m_dtrace_result_buf;
@@ -253,23 +441,58 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
 
   bool m_elf_flow = false;
 
-  // update_from_elf() - Insert all kernels in elf
+  // send_datatype_hint() - Tell the driver the datatype demand of an ELF
+  // Sends the "datatype" QoS only if the ELF raises the demand rank of
+  // this hwctx, the driver merges it with the QoS it already has.  The
+  // rank starts at the datatype in the QoS the hwctx was created with,
+  // if any, so that an ELF cannot lower what the user asked for.
+  // The hint is not stored in m_cfg_storage.
+  //
+  // An ELF without datatypes counts as the most conservative, so once
+  // one is added no later ELF can lower the clock again.
+  void
+  send_datatype_hint(const xrt::elf& elf)
+  {
+    if (!m_enforced_datatype_rank) {
+      auto param = effective_cfg_param(m_cfg_storage);
+      if (auto it = param.find("datatype"); it != param.end())
+        m_enforced_datatype_rank = get_best_datatype(
+            {static_cast<aiebu::aie_datatype>(it->second)}).first;
+    }
+
+    const auto [new_rank, best_dt] = get_best_datatype(
+        elf.get_handle()->get_aiebu_elf().get_datatypes());
+    if (m_enforced_datatype_rank && new_rank <= *m_enforced_datatype_rank)
+      return;
+
+    m_hdl->update_qos({{"datatype", static_cast<uint32_t>(best_dt)}});
+    m_enforced_datatype_rank = new_rank;
+  }
+
+  // update_from_elf() - Add elf to this hwctx, requires m_hdl
   // A hwctx can be configured with multiple ELFs.  The elf map
   // maintains a mapping from kernel name to the ELF containing
-  // the kernel.
+  // the kernel.  The ELF is either added completely or not at all.
+  //
+  // The kernels are checked first, so that an ELF that cannot be
+  // added does not raise the datatype demand of this hwctx.  Then
+  // the datatype hint is sent, and only when that succeeded are the
+  // kernels made available.
   void
   update_from_elf(const xrt::elf& elf)
   {
-    // Map each kernel in this elf Store the ELF in the map against all available kernels in the
-    // it.  This will be useful for ELF lookup when creating
-    // xrt::kernel object using kernel name
-    for (const auto& kernel : elf.get_kernels()) {
-      auto kernel_name = kernel.get_name();
-      if (m_elf_map.find(kernel_name) != m_elf_map.end())
+    // The ELF is looked up by kernel name when creating xrt::kernel
+    // objects, so each kernel name can be in only one ELF of this hwctx.
+    const auto kernels = elf.get_kernels();
+    for (const auto& kernel : kernels) {
+      if (m_elf_map.find(kernel.get_name()) != m_elf_map.end())
         throw std::runtime_error("kernel already exists, cannot use this ELF with this hw ctx\n");
-
-      m_elf_map.emplace(kernel_name, elf);
     }
+
+    send_datatype_hint(elf);
+
+    for (const auto& kernel : kernels)
+      m_elf_map.emplace(kernel.get_name(), elf);
   }
 
   // init_from_elf() - Initialize this hwctx from an ELF
@@ -521,7 +744,7 @@ public:
         throw std::runtime_error("can not add config to ctx with different configuration\n");
 
       if (m_hdl) {
-        // Add ELF kernels to elf map. Throws if kernel already in map
+        // Add ELF kernels to elf map. Throws if kernel already in map.
         update_from_elf(elf);
       }
       else {
@@ -552,14 +775,17 @@ public:
     if (std::holds_alternative<cfg_type>(m_cfg_storage))
       throw std::runtime_error("update_qos is not supported for experimental cfg_type");
 
-    if (m_hdl) {
+    // The datatype hint is derived from the ELFs of the hwctx, see
+    // send_datatype_hint(), it cannot be set with this deprecated API.
+    if (qos.find("datatype") != qos.end())
+      throw std::runtime_error("update_qos does not support datatype");
+
+    if (m_hdl)
       m_hdl->update_qos(qos);
-      // Store updated QoS after a successful update_qos call to shim
-      m_cfg_storage = qos;
-    }
-    else
-      // Store QoS if hw ctx handle is not yet created
-      m_cfg_storage = qos;
+
+    // Store QoS if the hw ctx handle is not yet created, or after
+    // a successful update_qos call to shim
+    m_cfg_storage = qos;
   }
 
   void
