@@ -290,13 +290,6 @@ get_best_datatype(const std::vector<aiebu::aie_datatype>& datatypes)
 // Rank of the datatype hint already sent to the driver, if any
 using enforced_rank_t = std::optional<aie_datatype_rank_table::rank_t>;
 
-// True if rank is more demanding than the enforced rank, or nothing was enforced yet
-static bool
-raises(aie_datatype_rank_table::rank_t rank, const enforced_rank_t& enforced_rank)
-{
-  return !enforced_rank || rank > *enforced_rank;
-}
-
 } // namespace
 
 namespace xrt {
@@ -469,7 +462,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
 
     const auto [new_rank, best_dt] = get_best_datatype(
         elf.get_handle()->get_aiebu_elf().get_datatypes());
-    if (!raises(new_rank, m_enforced_datatype_rank))
+    if (m_enforced_datatype_rank && new_rank <= *m_enforced_datatype_rank)
       return;
 
     m_hdl->update_qos({{"datatype", static_cast<uint32_t>(best_dt)}});
@@ -782,27 +775,17 @@ public:
     if (std::holds_alternative<cfg_type>(m_cfg_storage))
       throw std::runtime_error("update_qos is not supported for experimental cfg_type");
 
-    // If the user's datatype hint is lower than the already enforced rank,
-    // strip it before forwarding to the driver
-    auto effective_qos = qos;
-    if (auto it = effective_qos.find("datatype"); it != effective_qos.end()) {
-      const auto new_rank = get_best_datatype(
-          {static_cast<aiebu::aie_datatype>(it->second)}).first;
-      if (!raises(new_rank, m_enforced_datatype_rank))
-        effective_qos.erase(it);
-    }
+    // The datatype hint is derived from the ELFs of the hwctx, see
+    // send_datatype_hint(), it cannot be set with this deprecated API.
+    if (qos.find("datatype") != qos.end())
+      throw std::runtime_error("update_qos does not support datatype");
 
     if (m_hdl)
-      m_hdl->update_qos(effective_qos);
+      m_hdl->update_qos(qos);
 
-    // Store QoS
-    m_cfg_storage = effective_qos;
-
-    // Update rank tracking whenever "datatype" is part of qos, so that
-    // a subsequent add_config() with a lower-rank ELF does not overwrite it.
-    if (auto it = effective_qos.find("datatype"); it != effective_qos.end())
-      m_enforced_datatype_rank = get_best_datatype(
-          {static_cast<aiebu::aie_datatype>(it->second)}).first;
+    // Store QoS if the hw ctx handle is not yet created, or after
+    // a successful update_qos call to shim
+    m_cfg_storage = qos;
   }
 
   void
