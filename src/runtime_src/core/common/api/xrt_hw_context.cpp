@@ -30,6 +30,7 @@
 
 #include "core/common/aiebu/src/cpp/include/aiebu/aie_datatype.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,6 +39,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -106,94 +108,193 @@ to_cfg_type(const xrt::hw_context::cfg_param_type& cfg)
   return out;
 }
 
-// Parse the xrt.ini "Runtime.datatype_rank" string into a {rank_map, unknown_rank} pair.
-// Example: "INT2/INT4/INT8/INT16 < MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8"
-// Unrecognized names are warned about and skipped.  Returns empty map if cfg is empty.
-// NOTE: if all names in the config are unrecognized, an empty map is returned and
-// get_best_datatype() falls back to default_ranks.
-static std::pair<std::map<aiebu::aie_datatype, int>, int>
-parse_datatype_rank_config(const std::string& cfg)
+// class aie_datatype_rank_table - demand rank of each AIE datatype
+//
+// Datatypes tolerate different AIE clocks within the same voltage
+// limit.  A higher rank means a more demanding datatype, which allows
+// a lower clock.  XRT hints the driver with the most demanding datatype
+// of a context, see inject_datatype_hint().
+//
+// The table is the built-in default, or the one given by the xrt.ini
+// option Runtime.datatype_rank when it names any datatype.  A datatype
+// that is not in the table, or a missing datatype note, ranks one above
+// the highest rank in the table, which is the conservative choice.
+class aie_datatype_rank_table
 {
-  std::map<aiebu::aie_datatype, int> ranks;
-  int rank = 0;
-  if (cfg.empty())
-    return {{}, 0};
+public:
+  using rank_t = uint32_t;
 
-  std::istringstream groups_stream(cfg);
-  std::string group;
-  while (std::getline(groups_stream, group, '<')) {
-    if (group.find_first_not_of(" \t\r") == std::string::npos)
-      continue;  // skip empty/whitespace-only groups
-    std::istringstream names_stream(group);
-    std::string token;
-    while (std::getline(names_stream, token, '/')) {
-      auto first = token.find_first_not_of(" \t\r");
-      auto last  = token.find_last_not_of(" \t\r");
-      if (first == std::string::npos)
-        continue;
-      auto name = token.substr(first, last - first + 1);
-      if (auto dt = aiebu::to_aie_datatype(name))
-        ranks.insert_or_assign(*dt, rank); // last occurrence wins if duplicate
-      else
-        xrt_core::message::send(xrt_core::message::severity_level::warning, "xrt_hw_context",
-            std::string("datatype_rank: unrecognized datatype name \"") + name
-            + "\" in xrt.ini — ignored");
-    }
-    ++rank;
+private:
+  using type2rank_t = std::map<aiebu::aie_datatype, rank_t>;
+  type2rank_t m_type2rank;
+  rank_t m_max_rank;
+
+  static rank_t
+  max_rank(const type2rank_t& t2r)
+  {
+    // t2r is never empty, see init_ranks()
+    auto itr = std::max_element(t2r.begin(), t2r.end(),
+        [](const auto& a, const auto& b) {
+          return a.second < b.second;
+        });
+
+    return itr->second;
   }
-  return {ranks, rank};  // rank = num non-empty groups = max_assigned_rank + 1
-}
+
+  //   rank 0 = INT1/INT2/INT4/INT8/INT16/INT32      (1108 MHz, low demand)
+  //   rank 1 = FP8/BF16/MXINT8/MXFP4/MXFP6/MXFP8    (1029 MHz, high demand)
+  //   others (FP16/FP32/BFP16/MX4/MX6/MX9) are not listed, they rank above
+  static type2rank_t
+  default_ranks()
+  {
+    return {
+      {aiebu::aie_datatype::int1,   0},
+      {aiebu::aie_datatype::int2,   0},
+      {aiebu::aie_datatype::int4,   0},
+      {aiebu::aie_datatype::int8,   0},
+      {aiebu::aie_datatype::int16,  0},
+      {aiebu::aie_datatype::int32,  0},
+      {aiebu::aie_datatype::fp8,    1},
+      {aiebu::aie_datatype::bf16,   1},
+      {aiebu::aie_datatype::mxint8, 1},
+      {aiebu::aie_datatype::mxfp4,  1},
+      {aiebu::aie_datatype::mxfp6,  1},
+      {aiebu::aie_datatype::mxfp8,  1},
+    };
+  }
+
+  static std::string
+  trim(const std::string& s)
+  {
+    const auto first = s.find_first_not_of(" \t");
+    if (first == std::string::npos)
+      return {};
+
+    return s.substr(first, s.find_last_not_of(" \t") - first + 1);
+  }
+
+  static void
+  warn(const std::string& msg)
+  {
+    xrt_core::message::send(xrt_core::message::severity_level::warning,
+                            "xrt_hw_context", "datatype_rank: " + msg + " in xrt.ini, ignored");
+  }
+
+  // Add the datatypes of one '/'-separated group at the given rank.
+  // Unrecognized names are warned about and skipped.
+  static void
+  add_group(type2rank_t& t2r, const std::string& group, rank_t rank)
+  {
+    std::istringstream names(group);
+    for (std::string token; std::getline(names, token, '/'); ) {
+      const auto name = trim(token);
+      if (name.empty())
+        continue;
+
+      if (auto dt = aiebu::to_aie_datatype(name))
+        t2r.insert_or_assign(*dt, rank); // last occurrence wins if duplicate
+      else
+        warn("unrecognized datatype name \"" + name + "\"");
+    }
+  }
+
+  // Parse the xrt.ini option value.  Groups are separated by '<' in
+  // ascending demand, datatypes within a group by '/'.  Example:
+  //   "INT2/INT4/INT8/INT16 < MXINT8/MXFP4/MXFP6/MXFP8/BF16/FP8"
+  // An empty group is warned about and does not consume a rank.  A
+  // value that names no datatype at all is warned about, and the
+  // default ranks are used so that a typo cannot fail a hardware context.
+  static type2rank_t
+  config_ranks(const std::string& cfg)
+  {
+    type2rank_t t2r;
+    rank_t rank = 0;
+    std::istringstream groups(cfg);
+    for (std::string group; std::getline(groups, group, '<'); ) {
+      if (trim(group).empty()) {
+        warn("empty group");
+        continue;
+      }
+
+      add_group(t2r, group, rank++);
+    }
+
+    if (t2r.empty()) {
+      warn("no recognized datatype");
+      return default_ranks();
+    }
+
+    return t2r;
+  }
+
+  static type2rank_t
+  init_ranks()
+  {
+    auto cfg = xrt_core::config::get_datatype_rank();
+    return cfg.empty() ? default_ranks() : config_ranks(cfg);
+  }
+
+  aie_datatype_rank_table()
+    : m_type2rank{init_ranks()}
+    , m_max_rank{max_rank(m_type2rank)}
+  {}
+
+public:
+  // The table in effect for this process, resolved once.
+  static const aie_datatype_rank_table&
+  instance()
+  {
+    static const aie_datatype_rank_table rt;
+    return rt;
+  }
+
+  // Rank of datatypes that are not in the table
+  rank_t
+  unknown_rank() const
+  {
+    return m_max_rank + 1;
+  }
+
+  rank_t
+  rank_of(aiebu::aie_datatype dt) const
+  {
+    auto itr = m_type2rank.find(dt);
+    return (itr != m_type2rank.end()) ? itr->second : unknown_rank();
+  }
+
+  // Returns {rank, datatype} of the most demanding of datatypes.  No
+  // datatypes at all is the most conservative: {unknown_rank, undefined}.
+  std::pair<rank_t, aiebu::aie_datatype>
+  most_demanding(const std::vector<aiebu::aie_datatype>& datatypes) const
+  {
+    if (datatypes.empty())
+      return {unknown_rank(), aiebu::aie_datatype::undefined};
+
+    // max_element keeps the first of equally demanding datatypes
+    auto itr = std::max_element(datatypes.begin(), datatypes.end(),
+        [this](auto a, auto b) {
+          return rank_of(a) < rank_of(b);
+        });
+
+    return {rank_of(*itr), *itr};
+  }
+};
 
 // Returns {rank, best_dt} for the most demanding datatype in the ELF.
-// Rank table (built-in, overridable via xrt.ini "Runtime.datatype_rank"):
-//   rank 0 = INT1/INT2/INT4/INT8/INT16/INT32          (1108 MHz, low demand)
-//   rank 1 = FP8/BF16/MXINT8/MXFP4/MXFP6/MXFP8      (1029 MHz, high demand)
-//   conservative (one above the highest configured group) = datatype absent from
-//                active map (e.g. FP16/FP32/BFP16/MX4/MX6/MX9), or no .note.xrt.datatypes
-static std::pair<int, aiebu::aie_datatype>
+static std::pair<aie_datatype_rank_table::rank_t, aiebu::aie_datatype>
 get_best_datatype(const std::vector<aiebu::aie_datatype>& datatypes)
 {
-  // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-  static const std::map<aiebu::aie_datatype, int> default_ranks = {
-    {aiebu::aie_datatype::int1,   0},
-    {aiebu::aie_datatype::int2,   0},
-    {aiebu::aie_datatype::int4,   0},
-    {aiebu::aie_datatype::int8,   0},
-    {aiebu::aie_datatype::int16,  0},
-    {aiebu::aie_datatype::int32,  0},
-    {aiebu::aie_datatype::fp8,    1},
-    {aiebu::aie_datatype::bf16,   1},
-    {aiebu::aie_datatype::mxint8, 1},
-    {aiebu::aie_datatype::mxfp4,  1},
-    {aiebu::aie_datatype::mxfp6,  1},
-    {aiebu::aie_datatype::mxfp8,  1},
-  };
+  return aie_datatype_rank_table::instance().most_demanding(datatypes);
+}
 
-  static constexpr int default_unknown_rank = 2;  // one above default map's max rank (1)
-  static const auto ini_result = parse_datatype_rank_config(
-      xrt_core::config::get_datatype_rank());
-  const auto& ini_ranks = ini_result.first;
-  static const int unknown_rank = ini_result.first.empty() ? default_unknown_rank : ini_result.second;
+// Rank of the datatype hint already sent to the driver, if any
+using enforced_rank_t = std::optional<aie_datatype_rank_table::rank_t>;
 
-  const auto& ranks = ini_ranks.empty() ? default_ranks : ini_ranks;
-
-  if (datatypes.empty())
-    return {unknown_rank, aiebu::aie_datatype::undefined};
-
-  auto front_pos = ranks.find(datatypes.front());
-  int best_rank = (front_pos != ranks.end()) ? front_pos->second : unknown_rank;
-  aiebu::aie_datatype best_dt = datatypes.front();
-
-  for (auto it = datatypes.begin() + 1; it != datatypes.end(); ++it) {
-    auto pos = ranks.find(*it);
-    int r = (pos != ranks.end()) ? pos->second : unknown_rank;
-    if (r > best_rank) {
-      best_rank = r;
-      best_dt = *it;
-    }
-  }
-
-  return {best_rank, best_dt};
+// True if rank is more demanding than the enforced rank, or nothing was enforced yet
+static bool
+raises(aie_datatype_rank_table::rank_t rank, const enforced_rank_t& enforced_rank)
+{
+  return !enforced_rank || rank > *enforced_rank;
 }
 
 // Injects the most demanding datatype QoS hint into cfg if the new datatype rank
@@ -201,13 +302,13 @@ get_best_datatype(const std::vector<aiebu::aie_datatype>& datatypes)
 //
 // A no-NOTE ELF (empty datatypes) is treated as conservative (unknown_rank, undefined),
 // which blocks any lower-rank ELF from lowering the clock once a no-NOTE ELF is loaded.
-static int
+static enforced_rank_t
 inject_datatype_hint(xrt::hw_context::cfg_param_type& cfg,
                      const std::vector<aiebu::aie_datatype>& datatypes,
-                     int enforced_rank)
+                     const enforced_rank_t& enforced_rank)
 {
   auto [new_rank, best_dt] = get_best_datatype(datatypes);
-  if (new_rank <= enforced_rank)
+  if (!raises(new_rank, enforced_rank))
     return enforced_rank;
 
   cfg.insert_or_assign("datatype", static_cast<uint32_t>(best_dt));
@@ -349,7 +450,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
   cfg_storage m_cfg_storage;
 
   access_mode m_mode;
-  int m_enforced_datatype_rank = -1;  // highest rank communicated to driver; -1 = none yet
+  enforced_rank_t m_enforced_datatype_rank;  // highest rank communicated to driver, if any
   std::unique_ptr<xrt_core::hwctx_handle> m_hdl;
   std::unique_ptr<uc_log_buffer> m_uc_log_buf;
   std::unique_ptr<xrt_core::dtrace_buffer_dumper> m_dtrace_result_buf;
@@ -432,7 +533,7 @@ class hw_context_impl : public std::enable_shared_from_this<hw_context_impl>
     auto param = effective_cfg_param(m_cfg_storage);
     // Pre-seed rank from any user-supplied "datatype" in the ctor QoS so the
     // ELF only wins if it is strictly more demanding than the user's choice.
-    if (m_enforced_datatype_rank < 0) {
+    if (!m_enforced_datatype_rank) {
       if (auto it = param.find("datatype"); it != param.end())
         m_enforced_datatype_rank = get_best_datatype(
             {static_cast<aiebu::aie_datatype>(it->second)}).first;
@@ -658,7 +759,7 @@ public:
         // Notify driver if the new ELF raises the demand rank.
         // Send only the datatype key — driver merges with its cached QoS.
         cfg_param_type dt_cfg;
-        const int new_rank = inject_datatype_hint(dt_cfg,
+        const auto new_rank = inject_datatype_hint(dt_cfg,
             elf.get_handle()->get_aiebu_elf().get_datatypes(), m_enforced_datatype_rank);
         if (new_rank != m_enforced_datatype_rank) {
           m_hdl->update_qos(dt_cfg);
@@ -697,9 +798,9 @@ public:
     // strip it before forwarding to the driver
     auto effective_qos = qos;
     if (auto it = effective_qos.find("datatype"); it != effective_qos.end()) {
-      const int new_rank = get_best_datatype(
+      const auto new_rank = get_best_datatype(
           {static_cast<aiebu::aie_datatype>(it->second)}).first;
-      if (new_rank <= m_enforced_datatype_rank)
+      if (!raises(new_rank, m_enforced_datatype_rank))
         effective_qos.erase(it);
     }
 
